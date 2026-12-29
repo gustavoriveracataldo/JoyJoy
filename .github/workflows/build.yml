@@ -41,21 +41,28 @@ jobs:
         # Estático: así no depende de que ese PC tenga las librerías de Visual C++.
         env: { RUSTFLAGS: "-C target-feature=+crt-static" }
         run: |
-          cargo build --release --no-default-features --bin joyjoy-input
+          cargo build --release --no-default-features --bin joyjoy-input --example tone
           mkdir -p ../app/bin/win && cp target/release/joyjoy-input.exe ../app/bin/win/
       - working-directory: app
         run: npm ci && npx electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: app/dist/JoyJoy-Windows-*.exe, if-no-files-found: error }
-      - name: Programa de mandos y sonido
+      # Lo que sigue solo prueba: los instaladores ya quedaron guardados.
+      - name: Preparar las pruebas
         run: |
           echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe | tee /dev/stderr | grep '"t":"ready"'
-          app/bin/win/joyjoy-input.exe --audio-apps || true
-          powershell -c "Get-Service audiosrv, AudioEndpointBuilder; Get-CimInstance Win32_SoundDevice"
-      - name: Dos apps conectadas entre sí
-        run: |
           (cd server && npm ci) && (cd web && npm ci && npm run build) && (cd e2e && npm ci)
-          cd e2e && JOYJOY_APP="$(cygpath -m "$PWD/../app/dist/win-unpacked/JoyJoy.exe")" SHOTS="$(cygpath -m "$RUNNER_TEMP")" node --test app.test.ts
+          echo "JOYJOY_APP=$(cygpath -m "$PWD/app/dist/win-unpacked/JoyJoy.exe")" >> "$GITHUB_ENV"
+          echo "JOYJOY_BIN=$(cygpath -m "$PWD/native/target/release")" >> "$GITHUB_ENV"
+          echo "SHOTS=$(cygpath -m "$RUNNER_TEMP")" >> "$GITHUB_ENV"
+      - name: Dos apps conectadas entre sí
+        working-directory: e2e
+        run: node --test app.test.ts
+      # Estos equipos no tienen salida de sonido: se instala una virtual.
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
+      - name: Silenciar apps
+        working-directory: e2e
+        run: node --test sound.test.ts
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: capturas-windows, path: "${{ runner.temp }}/*.png", if-no-files-found: ignore }

@@ -1,11 +1,12 @@
-// Silenciar apps: el amigo deja de oír «Discord» y sigue oyendo el juego. Con PipeWire de verdad y los dos motores.
+// Silenciar apps: el amigo deja de oír «Discord» y sigue oyendo el juego.
+// En Linux, con PipeWire de verdad y los dos motores. En Windows necesita una salida de sonido.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Page } from 'playwright-core'
-import { BIN, Lab, login, until, waitVideo } from './lib.ts'
+import { BIN, Lab, login, until, waitVideo, WINDOWS } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -15,6 +16,10 @@ const DISCORD = 1000
 
 /** Una app cualquiera que emite un tono continuo. El sistema la conoce por el nombre de su ejecutable. */
 function play(program: string, hz: number) {
+  if (WINDOWS) {
+    copyFileSync(join(BIN, 'examples/tone.exe'), join(lab.dir, `${program}.exe`))
+    return lab.spawn(join(lab.dir, `${program}.exe`), [String(hz)])
+  }
   const seconds = 100
   const pcm = new Float32Array(48_000 * seconds)
   for (let i = 0; i < pcm.length; i++) pcm[i] = Math.sin((i * hz * 2 * Math.PI) / 48_000) * 0.2
@@ -23,7 +28,7 @@ function play(program: string, hz: number) {
   lab.spawn(join(lab.dir, program), ['--playback', '--raw', '--format=float32le', '--rate=48000', '--channels=1', join(lab.dir, `${program}.raw`)])
 }
 
-before(async () => {
+async function linuxSound() {
   const runtime = join(lab.dir, 'run')
   mkdirSync(runtime, { mode: 0o700 })
   Object.assign(process.env, { XDG_RUNTIME_DIR: runtime, PULSE_SERVER: `unix:${runtime}/pulse/native`, PULSE_RUNTIME_PATH: join(runtime, 'pulse') })
@@ -34,6 +39,10 @@ before(async () => {
   await until(() => { try { return run('pactl', 'info') } catch { return false } }, 'servidor de sonido')
   run('pactl', 'load-module', 'module-null-sink', 'sink_name=parlantes')
   run('pactl', 'set-default-sink', 'parlantes')
+}
+
+before(async () => {
+  if (!WINDOWS) await linuxSound()
   play('juego', GAME)
   play('Discord', DISCORD)
   await lab.server()
@@ -80,7 +89,7 @@ async function setHeard(page: Page, app: string, on: boolean) {
   await dialog.waitFor({ state: 'detached' })
 }
 
-for (const engine of (process.env.ENGINE?.split(',') ?? ['native', 'web']) as ('native' | 'web')[]) {
+for (const engine of (process.env.ENGINE?.split(',') ?? (WINDOWS ? ['web'] : ['native', 'web'])) as ('native' | 'web')[]) {
   test(`el amigo no oye las apps silenciadas (${engine})`, { timeout: 90_000 }, async () => {
     const [ana, beto] = [`ana-${engine}`, `beto-${engine}`]
     const cookies = []
@@ -99,9 +108,8 @@ for (const engine of (process.env.ENGINE?.split(',') ?? ['native', 'web']) as ('
     await me.getByText('Tus amigos no oyen: Discord').waitFor()
     await hears(friend, true, false, 'Discord silenciado')
     // La app del amigo suena en este mismo PC de prueba: JoyJoy no debe capturarse a sí mismo.
-    const playing = run('pactl', 'list', 'sink-inputs')
-    assert.match(playing, /application\.process\.binary = "electron"/)
-    assert.doesNotMatch(run(join(BIN, 'joyjoy-host'), '--audio-apps'), /joyjoy|electron/i)
+    if (!WINDOWS) assert.match(run('pactl', 'list', 'sink-inputs'), /application\.process\.binary = "electron"/)
+    assert.doesNotMatch(run(join(BIN, WINDOWS ? 'joyjoy-input.exe' : 'joyjoy-host'), '--audio-apps'), /joyjoy|electron/i)
 
     await setHeard(me, 'Discord', true)
     await hears(friend, true, true, 'Discord de vuelta')
