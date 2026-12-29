@@ -108,7 +108,7 @@ for (const engine of (process.env.ENGINE?.split(',') ?? (WINDOWS ? ['web'] : ['n
     await me.getByText('Tus amigos no oyen: Discord').waitFor()
     await hears(friend, true, false, 'Discord silenciado')
     // La app del amigo suena en este mismo PC de prueba: JoyJoy no debe capturarse a sí mismo.
-    if (!WINDOWS) assert.match(run('pactl', 'list', 'sink-inputs'), /application\.process\.binary = "electron"/)
+    if (!WINDOWS) assert.match(run('pactl', 'list', 'sink-inputs'), /application\.process\.binary = "(electron|joyjoy)"/)
     assert.doesNotMatch(run(join(BIN, WINDOWS ? 'joyjoy-input.exe' : 'joyjoy-host'), '--audio-apps'), /joyjoy|electron/i)
 
     await setHeard(me, 'Discord', true)
