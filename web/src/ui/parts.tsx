@@ -5,6 +5,9 @@ import { ICONS, IconButton } from './icons.tsx'
 
 export const Logo = ({ size = 32 }: { size?: number }) => <img src="/icon.svg" width={size} height={size} alt="" />
 
+/** El logo con el nombre. */
+export const Wordmark = ({ className }: { className?: string }) => <img className={className} src="/logo.svg" width={436} height={110} alt="JoyJoy" />
+
 export const PLATFORM_NAMES: Record<Platform, string> = { linux: 'Linux', windows: 'Windows' }
 
 /** Insignia de jugador: el mismo color identifica a la persona en toda la app. */

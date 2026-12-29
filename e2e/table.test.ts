@@ -16,7 +16,7 @@ const shot = async (name: string, from = lab) => {
 
 /** Si las cuatro esquinas tienen ese color. Windows los redondea un poco al capturar la pantalla. */
 const filled = (corners: number[][], color: number[]) => corners.every((c) => c.every((v, i) => Math.abs(v - color[i]!) <= 4))
-const TABLE = [18, 22, 28]
+const TABLE = [3, 5, 18]
 const GAME = [192, 48, 32]
 
 test('dos personas se cambian los controles con una combinación de botones', { timeout: 70_000, skip: WINDOWS }, async () => {

@@ -68,7 +68,7 @@ const quiet = process.argv.includes('--oculto')
 
 function createWindow(visible = true) {
   win = new BrowserWindow({
-    width: 1180, height: 780, minWidth: 420, minHeight: 480, show: visible, backgroundColor: '#12161c', autoHideMenuBar: true, icon: join(here, 'icon.png'),
+    width: 1180, height: 780, minWidth: 420, minHeight: 480, show: visible, backgroundColor: '#030512', autoHideMenuBar: true, icon: join(here, 'icon.png'),
     webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   })
   win.setMenuBarVisibility(false)

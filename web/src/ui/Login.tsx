@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react'
 import type { StateView } from '../../../server/src/types.ts'
 import { api, socket } from '../lib/api.ts'
-import { ErrorText, Logo, useAction } from './parts.tsx'
+import { ErrorText, useAction, Wordmark } from './parts.tsx'
 
 export function Login() {
   const [mode, setMode] = useState<'login' | 'register'>('login')
@@ -21,7 +21,7 @@ export function Login() {
   return (
     <main className="center">
       <form className="card login" onSubmit={submit}>
-        <div className="row"><Logo size={48} /><h1>JoyJoy</h1></div>
+        <h1><Wordmark /></h1>
         <p className="muted">Juega con tus amigos como si estuvieran sentados a tu lado.</p>
         {creating && <label>Tu nombre<input name="name" maxLength={32} autoComplete="nickname" required /></label>}
         <label>Usuario<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required /></label>

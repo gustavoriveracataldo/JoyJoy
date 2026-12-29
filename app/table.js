@@ -47,7 +47,7 @@ export class TableWindows {
   #open(bounds) {
     const w = new BrowserWindow({
       ...bounds, show: false, frame: false, focusable: false, skipTaskbar: true, resizable: false, movable: false, hasShadow: false,
-      thickFrame: false, roundedCorners: false, enableLargerThanScreen: true, backgroundColor: '#12161c', title: 'JoyJoy: cambiar de puesto',
+      thickFrame: false, roundedCorners: false, enableLargerThanScreen: true, backgroundColor: '#030512', title: 'JoyJoy: cambiar de puesto',
       webPreferences: { preload: join(import.meta.dirname, 'table-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     })
     // Al crearla, Windows la recorta para no tapar la barra de tareas.

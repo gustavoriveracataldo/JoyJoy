@@ -1,11 +1,11 @@
-import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type FormEvent, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Access, FriendView, HostView, PeerView, Perms, StateView } from '../../../server/src/types.ts'
 import { api, socket, useServer } from '../lib/api.ts'
 import { desktop } from '../lib/desktop.ts'
 import { thisPc } from '../lib/thispc.ts'
 import { go } from './App.tsx'
 import { ICONS, IconButton } from './icons.tsx'
-import { Dialog, ErrorText, Logo, OwnPad, PERMISSIONS, PermToggles, PLATFORM_NAMES, Seat, useAction } from './parts.tsx'
+import { Dialog, ErrorText, OwnPad, PERMISSIONS, PermToggles, PLATFORM_NAMES, Seat, useAction, Wordmark } from './parts.tsx'
 import { HostSettings } from './Settings.tsx'
 
 export function Home({ state }: { state: StateView }) {
@@ -36,7 +36,7 @@ export function Home({ state }: { state: StateView }) {
   return (
     <div className="home">
       <header className="top">
-        <div className="row"><Logo /><strong className="brand">JoyJoy</strong></div>
+        <Wordmark className="brand" />
         <div className="row">
           {!online && <span className="warn" role="status">Reconectando…</span>}
           <span>{state.me.name} <span className="muted">@{state.me.username}</span></span>
@@ -61,24 +61,53 @@ export function Home({ state }: { state: StateView }) {
   )
 }
 
+/** Los puestos que siempre se ven, estén ocupados o no. */
+const SEATS = [1, 2, 3, 4]
+
 function HostCard({ host, here, me }: { host: HostView; here: boolean; me: string }) {
   const [settings, setSettings] = useState(false)
+  const invite = useInvite(host)
   const inside = host.peers.filter((p) => p.status !== 'pending')
   const on = host.share === 'on'
   const seated = on && host.seats.length + inside.flatMap((p) => p.slots).length > 0
   const command = (msg: Record<string, unknown>) => socket.send({ ...msg, hostId: host.id } as never)
+  const own = host.seats.length ? host.seats : inside.some((p) => p.slots.includes(1)) ? [] : [1]
+  const taken = [...own, ...inside.flatMap((p) => p.slots)]
+  // En orden de puesto; al final, quien solo mira.
+  const rows = [
+    {
+      key: 'own', seats: own, row: (
+        <li>
+          <Seats of={own} />
+          <span className="grow">{me}</span>
+          {host.seats.length > 0 && <div className="tools own">{here && <Reminder />}<OwnPad host={host.id} /></div>}
+        </li>
+      ),
+    },
+    ...inside.map((p) => ({ key: p.id, seats: p.slots, row: <Player peer={p} command={command} /> })),
+    ...(host.padProblem ? [] : SEATS).filter((n) => !taken.includes(n)).map((n) => ({
+      key: `free-${n}`, seats: [n], row: (
+        <li data-free>
+          <Seat n={n} />
+          <span className="grow">Disponible</span>
+          <div className="tools own"><IconButton icon="invite" name="Invitar a jugar" disabled={invite.busy} onClick={invite.open} /></div>
+        </li>
+      ),
+    })),
+  ].sort((a, b) => Math.min(9, ...a.seats) - Math.min(9, ...b.seats))
   return (
     <article className="card host" data-live={on || undefined}>
       <header className="row spread wrap">
         <div>
           <h3>{host.name}{here && <span className="tag">Este PC</span>}</h3>
-          <p className="muted">
+          <p className="muted status">
+            <span className="dot" data-online={on || undefined} aria-hidden="true" />
             {[host.platform && PLATFORM_NAMES[host.platform], !host.online ? 'Apagado o con JoyJoy cerrado' : on ? (host.video ?? 'Compartiendo') : 'Listo para compartir'].filter(Boolean).join(' · ')}
           </p>
         </div>
         <div className="tools">
           {on && !here && <IconButton icon="play" name="Conectarme" className="primary" onClick={() => go(`/play/${host.id}`)} />}
-          {on && <InviteButton host={host} />}
+          {on && <IconButton icon="link" name="Invitar con enlace" className={here ? 'primary' : ''} disabled={invite.busy} onClick={invite.open} />}
           {seated && <IconButton icon="swap" name="Cambiar puestos" onClick={() => command({ t: 'table' })} />}
           {host.online && host.share === 'off' && host.platform === 'linux' && (
             <IconButton icon="screens" name="Elegir otra pantalla" onClick={() => command({ t: 'share', on: true, pick: true })} />
@@ -94,18 +123,15 @@ function HostCard({ host, here, me }: { host: HostView; here: boolean; me: strin
       </header>
 
       <ErrorText>{host.error && `No se pudo compartir: ${host.error}.`}</ErrorText>
+      <ErrorText>{invite.error}</ErrorText>
       {host.padProblem && <p className="warn">Tus amigos no podrán usar mandos en este PC. {host.padProblem}</p>}
 
       {on && (
-        <ul className="couch" aria-label="Quién está jugando">
-          <li>
-            {(host.seats.length ? host.seats : inside.some((p) => p.slots.includes(1)) ? [] : [1]).map((n) => <Seat key={n} n={n} />)}
-            <span className="grow">{me}</span>
-            {host.seats.length > 0 && <div className="tools own">{here && <Reminder />}<OwnPad host={host.id} /></div>}
-          </li>
-          {inside.map((p) => <Player key={p.id} peer={p} command={command} />)}
+        <ul className="couch" aria-label="Quién está jugando" data-guests={inside.length > 0 || undefined}>
+          {rows.map(({ key, row }) => <Fragment key={key}>{row}</Fragment>)}
         </ul>
       )}
+      {invite.dialog}
       {settings && <HostSettings host={host} here={here} onClose={() => setSettings(false)} />}
     </article>
   )
@@ -145,10 +171,12 @@ const summary = (perms: Perms) => {
   return on.length ? `Pantalla, ${on.join(', ')}` : 'Solo la pantalla'
 }
 
+const Seats = ({ of }: { of: number[] }) => (of.length ? of.map((n) => <Seat key={n} n={n} />) : <span className="seat empty" title="Sin mando">–</span>)
+
 function Player({ peer, command }: { peer: PeerView; command: Command }) {
   return (
     <li>
-      {peer.slots.length ? peer.slots.map((n) => <Seat key={n} n={n} />) : <span className="seat empty" title="Sin mando">–</span>}
+      <Seats of={peer.slots} />
       <span className="grow">{peer.name}{peer.status === 'connecting' && <span className="muted"> conectando…</span>}</span>
       <div className="tools">
         <PermToggles label={`Permisos de ${peer.name}`} perms={peer.perms} peer={peer.id} onChange={(perms) => command({ t: 'perms', peerId: peer.id, perms })} />
@@ -158,29 +186,28 @@ function Player({ peer, command }: { peer: PeerView; command: Command }) {
   )
 }
 
-function InviteButton({ host }: { host: HostView }) {
+/** El enlace para invitar, que se abre desde la cabecera o desde un puesto libre. */
+function useInvite(host: HostView) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [run, error, busy] = useAction()
   const code = host.invites.at(-1)?.code
   const link = code && `${location.origin}/i/${code}`
-  return (
-    <>
-      <IconButton icon="link" name="Invitar con enlace" disabled={busy} onClick={() => void run(async () => { if (!code) await api('POST', `hosts/${host.id}/invites`); setOpen(true) })} />
-      <ErrorText>{error}</ErrorText>
-      {open && link && (
-        <Dialog title="Invitar con enlace" onClose={() => setOpen(false)}>
-          <p>Quien lo abra podrá pedirte entrar desde su navegador, sin cuenta ni instalar nada. Tú decides si aceptas. Vence en 24 horas.</p>
-          <input readOnly value={link} aria-label="Enlace de invitación" onFocus={(e) => e.target.select()} />
-          {/^https?:\/\/(localhost|127\.)/.test(link) && <p className="warn">Este enlace solo funciona en este mismo PC, porque tu servidor es local. Para invitar por internet, el servidor necesita una dirección pública.</p>}
-          <div className="row">
-            <button className="primary" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? 'Copiado' : 'Copiar enlace'}</button>
-            <button className="quiet" onClick={() => void run(async () => { setOpen(false); setCopied(false); await api('DELETE', `invites/${code}`) })}>Anular enlace</button>
-          </div>
-        </Dialog>
-      )}
-    </>
-  )
+  return {
+    busy, error,
+    open: () => void run(async () => { if (!code) await api('POST', `hosts/${host.id}/invites`); setOpen(true) }),
+    dialog: open && link && (
+      <Dialog title="Invitar con enlace" onClose={() => setOpen(false)}>
+        <p>Quien lo abra podrá pedirte entrar desde su navegador, sin cuenta ni instalar nada. Tú decides si aceptas. Vence en 24 horas.</p>
+        <input readOnly value={link} aria-label="Enlace de invitación" onFocus={(e) => e.target.select()} />
+        {/^https?:\/\/(localhost|127\.)/.test(link) && <p className="warn">Este enlace solo funciona en este mismo PC, porque tu servidor es local. Para invitar por internet, el servidor necesita una dirección pública.</p>}
+        <div className="row">
+          <button className="primary" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true))}>{copied ? 'Copiado' : 'Copiar enlace'}</button>
+          <button className="quiet" onClick={() => void run(async () => { setOpen(false); setCopied(false); await api('DELETE', `invites/${code}`) })}>Anular enlace</button>
+        </div>
+      </Dialog>
+    ),
+  }
 }
 
 function Friends({ state }: { state: StateView }) {
@@ -233,7 +260,7 @@ function Friends({ state }: { state: StateView }) {
       {edited && <FriendAccess key={edited.id} friend={edited} onClose={() => setEditing(undefined)} />}
       <form className="row add" onSubmit={add}>
         <input name="username" placeholder="Usuario de tu amigo" aria-label="Usuario de tu amigo" autoCapitalize="none" spellCheck={false} required />
-        <IconButton icon="add" name="Agregar amigo" className="quiet" type="submit" disabled={busy} />
+        <IconButton icon="add" name="Agregar amigo" className="primary" type="submit" disabled={busy} />
       </form>
       <ErrorText>{error}</ErrorText>
       {sent && !error && !state.friends.some((f) => f.username === sent) && <p className="muted" role="status">Solicitud enviada a @{sent}.</p>}

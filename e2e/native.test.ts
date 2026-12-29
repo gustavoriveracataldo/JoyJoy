@@ -51,7 +51,7 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
   await carlos.evaluate(() => (window as any).__plug(0))
   await pad.see('ready 045e:028e')
   await carlos.locator('.menu .seat', { hasText: 'P2' }).waitFor({ state: 'attached' })
-  await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor()
+  await gus.locator('.couch li:not([data-free]) .seat', { hasText: 'P2' }).waitFor()
   if (process.env.SHOTS) {
     await gus.screenshot({ path: join(process.env.SHOTS, 'jugando.png') })
     await carlos.mouse.move(300, 300)
@@ -78,15 +78,15 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
   await permission.click()
   await pad.see('gone')
   await lights(gus, 'Carlos', 'Mando', false)
-  await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor({ state: 'detached' })
+  await gus.locator('.couch li:not([data-free]) .seat', { hasText: 'P2' }).waitFor({ state: 'detached' })
   await permission.click()
-  await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor()
+  await gus.locator('.couch li:not([data-free]) .seat', { hasText: 'P2' }).waitFor()
 
   // Se cae y vuelve: entra sin pedir permiso y conserva su número.
   await carlos.reload()
   await waitVideo(carlos)
   await carlos.evaluate(() => (window as any).__plug(0))
-  await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor()
+  await gus.locator('.couch li:not([data-free]) .seat', { hasText: 'P2' }).waitFor()
 
   await gus.getByRole('button', { name: 'Sacar' }).click()
   await carlos.getByText('Te desconectaron de la sesión.').waitFor()
