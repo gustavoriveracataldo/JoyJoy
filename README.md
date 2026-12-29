@@ -86,6 +86,8 @@ En Linux, el motor con NVENC necesita librerías compatibles con Fedora 45 o Baz
 
 Es como pasarse los controles en persona. Alguien mantiene medio segundo la combinación en su mando (los dos botones superiores y el central izquierdo: **LB + RB + View** en Xbox, **L + R + −** en Nintendo) y una pantalla tapa el juego en todos los PC. Cada mando aparece con el nombre de su dueño, se mueve entre P1, P2 y los demás puestos, y confirma con el botón de abajo. El puesto toma color cuando alguien lo elige. Al confirmar todos, cada uno controla su nuevo puesto. El juego no nota nada: ningún mando se desconecta.
 
+**Dos en el mismo puesto.** Si dos confirman el mismo, lo manejan entre los dos: el juego recibe los botones de ambos como si fueran un solo mando. Sirve para repartirse los personajes de un equipo en juegos como *Marvel vs. Capcom 3* o *Dragon Ball FighterZ*. El puesto que sobra queda conectado y quieto, y para separarse cada uno elige el suyo de nuevo.
+
 La combinación se elige en **Ajustes › Mandos**, tocando los botones del dibujo o con **Elegir con el mando**. También se abre con **Cambiar puestos**, en tu PC o en el menú de quien está conectado.
 
 En Linux tu propio mando también participa. Para eso, mientras compartes entra al juego a través de un mando virtual:

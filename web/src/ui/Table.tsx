@@ -26,11 +26,14 @@ export function Table({ table, owner, onClose }: { table: TableState; owner: str
   const alone = players.length < 2
   const by = table.by || owner
   let status = by ? `${by} pidió cambiar de puesto` : 'El juego espera'
-  if (done) status = 'Cada mando ya controla su nuevo puesto'
+  const shared = seats.map((n) => ({ n, who: players.filter((p) => p.at === n && !p.away) })).find(({ who }) => who.length > 1)
+  if (done) status = shared ? `${list.format(shared.who.map(name))} manejan P${shared.n} entre los dos` : 'Cada mando ya controla su nuevo puesto'
   else if (alone) status = 'Con otro mando conectado podrán intercambiarse'
   else if (waiting.length < players.length) {
     const who = [...new Set(waiting.map(name))]
     status = `${who.length > 1 ? 'Faltan' : 'Falta'} ${list.format(who)}`
+    const same = waiting.find((p) => players.some((o) => o.ready && o.at === p.at))
+    if (same) status += `. Si ${name(same)} confirma en P${same.at}, lo comparten`
   }
   return (
     <div className="table" role="dialog" aria-label="Cambiar de puesto" data-done={done || undefined}>
