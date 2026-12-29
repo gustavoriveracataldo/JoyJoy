@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { BIN, framesPerSecond, Lab, login, sample, tone, until, waitVideo, Watch } from './lib.ts'
+import { BIN, framesPerSecond, Lab, login, PAD, sample, tone, until, waitVideo, Watch } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -47,7 +47,7 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
   assert.ok(Math.abs(hz - 440) < 12 && db > -60, `sonido: ${hz} Hz, ${db} dB`)
 
   // Mando: se enchufa, recibe el número 2 y el kernel ve sus botones.
-  const pad = new Watch(lab, 'JoyJoy X-Box 360 pad 2')
+  const pad = new Watch(lab, `${PAD} 2`)
   await carlos.evaluate(() => (window as any).__plug(0))
   await pad.see('ready 045e:028e')
   await carlos.locator('.menu .seat', { hasText: 'P2' }).waitFor({ state: 'attached' })

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { Lab, login, screenshot, until, waitVideo, Watch, WINDOWS } from './lib.ts'
+import { Lab, login, PAD, screenshot, until, waitVideo, Watch, WINDOWS } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -21,7 +21,10 @@ const GAME = [192, 48, 32]
 
 test('dos personas se cambian los controles con una combinación de botones', { timeout: 70_000, skip: WINDOWS }, async () => {
   // El motor solo toma este mando: los que haya enchufados de verdad no se tocan.
-  const own = lab.fakePad((process.env.JOYJOY_LOCAL_PADS = `Mando de prueba ${process.pid}`))
+  // Con cada motor se prueba un tipo de mando; en el 8BitDo por Bluetooth los botones llevan otros códigos.
+  const kind = engine === 'web' ? '8bitdo' : 'xbox'
+  const own = lab.fakePad((process.env.JOYJOY_LOCAL_PADS = `Mando de ${PAD}`), kind)
+  const combo = kind === '8bitdo' ? [308, 309, 310] : [310, 311, 314]
   await lab.server()
   const a = await lab.api('POST', 'register', { username: 'gus', name: 'Gus', password: 'contraseña-larga' })
   const b = await lab.api('POST', 'register', { username: 'derek', name: 'Derek', password: 'contraseña-larga' })
@@ -30,7 +33,7 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   const [gus, derek] = [await lab.app('gus', engine), await lab.page('derek')]
   await Promise.all([login(gus, lab.url, 'gus'), login(derek, lab.url, 'derek')])
 
-  const [p1, p2] = [1, 2].map((n) => new Watch(lab, `JoyJoy X-Box 360 pad ${n}`)) as [Watch, Watch]
+  const [p1, p2] = [1, 2].map((n) => new Watch(lab, `${PAD} ${n}`)) as [Watch, Watch]
   await gus.getByRole('button', { name: 'Compartir pantalla' }).click()
   await p1.see('ready 045e:028e')
   await gus.getByText('abre el juego después de compartir').waitFor()
@@ -121,6 +124,14 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   await gus.locator('.couch li', { hasText: 'Tú' }).locator('.seat', { hasText: 'P1' }).waitFor()
   await table.waitFor({ state: 'detached' })
 
+  // Y con la combinación en ese mando, que también la cierra.
+  for (const state of ['visible', 'detached'] as const) {
+    for (const key of combo) own.command(`1 ${key} 1`)
+    await table.waitFor({ state })
+    for (const key of combo) own.command(`1 ${key} 0`)
+    await derek.waitForTimeout(200)
+  }
+
   await gus.getByRole('button', { name: 'Dejar de compartir' }).click()
   await Promise.all([p1.see('gone'), p2.see('gone')])
 })
@@ -151,7 +162,7 @@ test('dos amigos se cambian de puesto en el PC de otro', { timeout: 70_000 }, as
     await gus.getByText(`${name} quiere entrar`).waitFor()
     await gus.getByRole('button', { name: /^Jugar/ }).click()
     await waitVideo(page)
-    const pad = new Watch(lab, WINDOWS ? String(i) : `JoyJoy X-Box 360 pad ${i + 2}`)
+    const pad = new Watch(lab, WINDOWS ? String(i) : `${PAD} ${i + 2}`)
     await page.evaluate(() => (window as any).__plug(0))
     await pad.see('ready 045e:028e')
     friends.push(page)

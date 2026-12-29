@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import type { Page } from 'playwright-core'
-import { BIN, Lab, login, sample, tone, waitVideo, Watch } from './lib.ts'
+import { BIN, Lab, login, PAD, sample, tone, waitVideo, Watch } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -81,7 +81,7 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
   const { hz } = await tone(beto)
   assert.ok(Math.abs(hz - 660) < 12, `sonido: ${hz} Hz`)
 
-  const pad = new Watch(lab, 'JoyJoy X-Box 360 pad 2')
+  const pad = new Watch(lab, `${PAD} 2`)
   await beto.evaluate(() => (window as any).__plug(0))
   await pad.see('ready 045e:028e')
   await ana.locator('.couch .seat', { hasText: 'P2' }).waitFor()

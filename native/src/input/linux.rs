@@ -60,7 +60,9 @@ fn build_pad(number: u8) -> std::io::Result<VirtualDevice> {
     let trigger = AbsInfo::new(0, 0, 255, 0, 0, 0);
     let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
     let keys: AttributeSet<KeyCode> = PAD_BUTTONS.iter().map(|(_, k)| *k).collect();
-    let name = format!("JoyJoy X-Box 360 pad {number}");
+    // Las pruebas usan otro nombre para no confundirse con los mandos de una partida en curso.
+    let name = std::env::var("JOYJOY_PAD_NAME").unwrap_or_else(|_| "JoyJoy X-Box 360 pad".into());
+    let name = format!("{name} {number}");
     let mut builder = VirtualDevice::builder()?
         .name(&name)
         // Identidad de un mando Xbox 360 con cable: SDL, Steam, Proton y los emuladores ya lo conocen.

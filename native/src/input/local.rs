@@ -117,15 +117,17 @@ struct Layout {
     range: HashMap<u16, (i32, i32)>,
     right: (Abs, Abs),
     triggers: Option<(Abs, Abs)>,
+    buttons: &'static [(u16, KeyCode)],
 }
 
 impl Layout {
-    fn new(range: HashMap<u16, (i32, i32)>) -> Self {
+    fn new(range: HashMap<u16, (i32, i32)>, has_key: impl Fn(KeyCode) -> bool) -> Self {
         let has = |a: Abs| range.contains_key(&a.0);
         // Los de Xbox por Bluetooth informan los gatillos como freno y acelerador, y a veces el stick derecho en Z y RZ.
         let right = if has(Abs::ABS_RX) { (Abs::ABS_RX, Abs::ABS_RY) } else { (Abs::ABS_Z, Abs::ABS_RZ) };
         let triggers = [(Abs::ABS_BRAKE, Abs::ABS_GAS), (Abs::ABS_Z, Abs::ABS_RZ)].into_iter().find(|t| has(t.0) && *t != right);
-        Layout { range, right, triggers }
+        let in_order = has_key(KeyCode::BTN_C) && has_key(KeyCode::BTN_Z) && !has_key(KeyCode::BTN_SELECT);
+        Layout { range, right, triggers, buttons: if in_order { &IN_ORDER } else { &BUTTONS } }
     }
 
     fn axis(&self, s: &mut PadState, axis: Abs, value: i32) {
@@ -154,12 +156,12 @@ impl Layout {
 
     fn key(&self, s: &mut PadState, key: KeyCode, down: bool) {
         // Los mandos sin gatillos analógicos los informan como botones.
-        if self.triggers.is_none() && key == KeyCode::BTN_TL2 {
+        if let Some((bit, _)) = self.buttons.iter().find(|(_, k)| *k == key) {
+            s.buttons = if down { s.buttons | bit } else { s.buttons & !bit };
+        } else if self.triggers.is_none() && key == KeyCode::BTN_TL2 {
             s.lt = if down { 255 } else { 0 };
         } else if self.triggers.is_none() && key == KeyCode::BTN_TR2 {
             s.rt = if down { 255 } else { 0 };
-        } else if let Some((bit, _)) = BUTTONS.iter().find(|(_, k)| *k == key) {
-            s.buttons = if down { s.buttons | bit } else { s.buttons & !bit };
         }
     }
 }
@@ -193,6 +195,23 @@ const BUTTONS: [(u16, KeyCode); 17] = [
     (button::RIGHT, KeyCode::BTN_DPAD_RIGHT),
 ];
 
+/// Los primeros Xbox One S por Bluetooth, y los 8BitDo que los imitan, numeran los botones de corrido:
+/// los códigos no corresponden a su nombre.
+const IN_ORDER: [(u16, KeyCode); 12] = [
+    (button::A, KeyCode::BTN_SOUTH),
+    (button::B, KeyCode::BTN_EAST),
+    (button::X, KeyCode::BTN_C),
+    (button::Y, KeyCode::BTN_NORTH),
+    (button::LB, KeyCode::BTN_WEST),
+    (button::RB, KeyCode::BTN_Z),
+    (button::BACK, KeyCode::BTN_TL),
+    (button::START, KeyCode::BTN_TR),
+    (button::L3, KeyCode::BTN_TL2),
+    (button::R3, KeyCode::BTN_TR2),
+    (button::GUIDE, KeyCode::KEY_MENU),
+    (button::GUIDE, KeyCode::BTN_MODE),
+];
+
 /// Un mando de este PC, desde que se enchufa hasta que se va. Devuelve su índice, que queda libre.
 async fn run(device: Device, node: PathBuf, index: u8, shared: Shared, stopped: Arc<AtomicBool>) -> u8 {
     let name = device.name().unwrap_or("mando").trim().to_owned();
@@ -209,7 +228,9 @@ async fn follow(mut device: Device, node: PathBuf, index: u8, shared: &Shared, s
     // Primero se toma y después se entrega el virtual, para que el juego no reciba lo mismo dos veces.
     device.grab()?;
     let axes: Vec<_> = device.get_absinfo()?.collect();
-    let layout = Layout::new(axes.iter().map(|(axis, info)| (axis.0, (info.minimum(), info.maximum()))).collect());
+    let layout = Layout::new(axes.iter().map(|(axis, info)| (axis.0, (info.minimum(), info.maximum()))).collect(), |key| {
+        device.supported_keys().is_some_and(|keys| keys.contains(key))
+    });
     let mut state = PadState::default();
     axes.iter().for_each(|(axis, info)| layout.axis(&mut state, *axis, info.value()));
     let able = device.supported_ff().is_some_and(|ff| ff.contains(FFEffectCode::FF_RUMBLE));
@@ -272,7 +293,7 @@ mod tests {
 
     #[test]
     fn cada_tipo_de_mando_queda_igual() {
-        let range = |axes: &[(Abs, i32, i32)]| Layout::new(axes.iter().map(|(a, min, max)| (a.0, (*min, *max))).collect());
+        let range = |axes: &[(Abs, i32, i32)]| Layout::new(axes.iter().map(|(a, min, max)| (a.0, (*min, *max))).collect(), |_| false);
         let stick = (-32768, 32767);
         // Xbox por cable (xpad).
         let usb = range(&[(Abs::ABS_X, stick.0, stick.1), (Abs::ABS_RX, stick.0, stick.1), (Abs::ABS_RY, stick.0, stick.1), (Abs::ABS_Z, 0, 1023), (Abs::ABS_RZ, 0, 1023), (Abs::ABS_HAT0X, -1, 1)]);
@@ -294,6 +315,16 @@ mod tests {
             bt.axis(&mut s, axis, value);
         }
         assert_eq!(s, PadState { rx: 32767, rt: 255, ..Default::default() });
+
+        // 8BitDo Pro 2 por Bluetooth, tal como lo muestra el kernel.
+        let keys: Vec<u16> = (304..=313).chain([139]).collect();
+        let pro2 = Layout::new([(Abs::ABS_X, 0, 65535), (Abs::ABS_RX, 0, 65535), (Abs::ABS_Z, 0, 1023), (Abs::ABS_RZ, 0, 1023)].iter().map(|(a, min, max)| (a.0, (*min, *max))).collect(), |k| keys.contains(&k.0));
+        let expected = [button::A, button::B, button::X, button::Y, button::LB, button::RB, button::BACK, button::START, button::L3, button::R3, button::GUIDE];
+        for (key, bit) in keys.iter().zip(expected) {
+            let mut s = PadState::default();
+            pro2.key(&mut s, KeyCode(*key), true);
+            assert_eq!(s, PadState { buttons: bit, ..Default::default() }, "tecla {key}");
+        }
 
         // Genérico, con gatillos que solo se presionan.
         let plain = range(&[(Abs::ABS_X, 0, 255), (Abs::ABS_Z, 0, 255), (Abs::ABS_RZ, 0, 255)]);

@@ -1,5 +1,6 @@
 //! Auxiliar de pruebas: un mando "de verdad" enchufado a este PC, para probar que se puede cambiar de puesto.
-//! Uso: padfake <nombre>. Recibe `tipo código valor` por línea e imprime `rumble <fuerte> <suave>` cuando lo hacen vibrar.
+//! Uso: padfake <nombre> [8bitdo]. El segundo imita a un 8BitDo Pro 2 por Bluetooth, que numera los botones de corrido.
+//! Recibe `tipo código valor` por línea e imprime `rumble <fuerte> <suave>` cuando lo hacen vibrar.
 
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
@@ -12,8 +13,13 @@ async fn main() -> std::io::Result<()> {
     use std::io::BufRead;
 
     let name = std::env::args().nth(1).expect("uso: padfake <nombre>");
-    let keys = [KeyCode::BTN_SOUTH, KeyCode::BTN_EAST, KeyCode::BTN_NORTH, KeyCode::BTN_WEST, KeyCode::BTN_TL, KeyCode::BTN_TR, KeyCode::BTN_SELECT, KeyCode::BTN_START];
-    let stick = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
+    let in_order = std::env::args().nth(2).is_some_and(|kind| kind == "8bitdo");
+    let keys: Vec<KeyCode> = if in_order {
+        (304..=313).chain([139]).map(KeyCode).collect()
+    } else {
+        vec![KeyCode::BTN_SOUTH, KeyCode::BTN_EAST, KeyCode::BTN_NORTH, KeyCode::BTN_WEST, KeyCode::BTN_TL, KeyCode::BTN_TR, KeyCode::BTN_SELECT, KeyCode::BTN_START]
+    };
+    let stick = if in_order { AbsInfo::new(32768, 0, 65535, 255, 4095, 0) } else { AbsInfo::new(0, -32768, 32767, 16, 128, 0) };
     // Gatillos de 10 bits, como los de Xbox One: el mando virtual los tiene de 8.
     let (trigger, hat) = (AbsInfo::new(0, 0, 1023, 0, 0, 0), AbsInfo::new(0, -1, 1, 0, 0, 0));
     let mut builder = VirtualDevice::builder()?

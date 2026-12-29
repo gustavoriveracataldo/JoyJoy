@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 
@@ -11,6 +11,8 @@ const electronPath = join(root, 'app/node_modules/electron/dist', WINDOWS ? 'ele
 const flags = WINDOWS ? [] : ['--no-sandbox', '--disable-gpu', '--ozone-platform=x11']
 // Los mandos enchufados de verdad en este equipo no participan en las pruebas.
 process.env.JOYJOY_LOCAL_PADS ??= 'ninguno'
+// Ni se confunden los virtuales con los de una partida en curso, o de otra prueba.
+export const PAD = (process.env.JOYJOY_PAD_NAME = `JoyJoy prueba ${hostname()} ${process.pid} pad`)
 export const BIN = process.env.JOYJOY_BIN ?? '/target/release'
 
 export class Lab {
@@ -64,8 +66,8 @@ export class Lab {
     return this.#prepare(await app.firstWindow(), name)
   }
   /** Un mando enchufado en este PC, que el motor puede tomar. */
-  fakePad(name: string) {
-    return new Watch(this, name, 'padfake')
+  fakePad(name: string, kind: 'xbox' | '8bitdo') {
+    return new Watch(this, name, 'padfake', kind)
   }
   /** Ejecuta algo en el proceso principal del navegador de pruebas. */
   main<T>(f: (electron: typeof import('electron')) => Promise<T>): Promise<T> {
@@ -179,8 +181,8 @@ export class Watch {
   lines: string[] = []
   #child: ChildProcess
   /** Por omisión toma en exclusiva un dispositivo virtual y registra sus eventos (ver native/examples/padwatch.rs). */
-  constructor(lab: Lab, name: string, tool = 'padwatch') {
-    this.#child = lab.spawn(join(BIN, 'examples', tool), [name])
+  constructor(lab: Lab, name: string, tool = 'padwatch', ...args: string[]) {
+    this.#child = lab.spawn(join(BIN, 'examples', tool), [name, ...args])
     let rest = ''
     this.#child.stdout!.setEncoding('utf8').on('data', (d: string) => {
       const parts = (rest + d).split('\n')
