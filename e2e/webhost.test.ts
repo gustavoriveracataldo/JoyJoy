@@ -61,7 +61,7 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
   }
   const ana = await lab.page('ana', bridge)
   await login(ana, lab.url, 'ana')
-  await ana.getByText('Este PC').waitFor()
+  await ana.getByText('Este PC', { exact: true }).waitFor()
   await ana.getByText('Windows · Listo para compartir').waitFor()
   await ana.getByRole('button', { name: 'Compartir pantalla' }).click()
   await ana.getByRole('button', { name: 'Pantalla 2' }).click()

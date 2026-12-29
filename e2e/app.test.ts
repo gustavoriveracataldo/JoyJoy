@@ -25,7 +25,7 @@ test('dos apps: yo al PC de mi amigo y mi amigo al mío', { timeout: 90_000 }, a
   for (const username of ['yo', 'amigo'].map((n) => `${n}-test`)) await lab.api('POST', 'register', { username, name: username, password: 'contraseña-larga' })
   const [me, friend] = await Promise.all([lab.app('uno', WINDOWS ? 'web' : 'native'), lab.app('dos', 'web')])
   await Promise.all([login(me, lab.url, 'yo-test'), login(friend, lab.url, 'amigo-test')])
-  for (const p of [me, friend]) await p.getByText('Este PC').waitFor()
+  for (const p of [me, friend]) await p.getByText('Este PC', { exact: true }).waitFor()
 
   await me.getByLabel('Usuario de tu amigo').fill('amigo-test')
   await me.getByRole('button', { name: 'Agregar' }).click()
