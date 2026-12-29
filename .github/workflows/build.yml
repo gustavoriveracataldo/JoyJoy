@@ -49,18 +49,36 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: native }
+        with: { workspaces: native, shared-key: windows }
       - working-directory: native
         # Estático: así no depende de que ese PC tenga las librerías de Visual C++.
-        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+        env: &estatico { RUSTFLAGS: "-C target-feature=+crt-static" }
         run: |
-          cargo build --release --no-default-features --bin joyjoy-input --example tone --example padwatch
+          cargo build --release --no-default-features --bin joyjoy-input
           mkdir -p ../app/bin/win && cp target/release/joyjoy-input.exe ../app/bin/win/
       - working-directory: app
         run: npm ci && npx electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: app/dist/JoyJoy-Windows-*.exe, if-no-files-found: error }
-      # Lo que sigue solo prueba: los instaladores ya quedaron guardados.
+
+  # Va aparte de los instaladores para que corran a la vez: comprimirlos es lo que más tarda.
+  windows-pruebas:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: native, shared-key: windows-pruebas }
+      - working-directory: native
+        env: *estatico
+        run: |
+          cargo build --release --no-default-features --bin joyjoy-input --example tone --example padwatch
+          mkdir -p ../app/bin/win && cp target/release/joyjoy-input.exe ../app/bin/win/
+      - working-directory: app
+        # El Electron suelto hace de navegador de los amigos; `npm ci` no lo descarga.
+        run: npm ci && node node_modules/electron/install.js && npx electron-builder --win dir --x64 --publish never
       - name: Preparar las pruebas
         run: |
           reply=$(echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe) && echo "$reply" && [[ $reply == *'"t":"ready"'* ]]
@@ -77,12 +95,16 @@ jobs:
           echo "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a *vigem.exe" | sha256sum -c
           MSYS_NO_PATHCONV=1 timeout 180 ./vigem.exe /exenoui /qn /norestart || echo "código $?"
           reply=$(echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe) && echo "$reply" && [[ $reply == *'"padProblem":null'* ]]
+      # Cada prueba corre aunque falle otra, para ver todos los resultados de una vez.
       - name: Mandos virtuales y cambio de puestos
+        if: ${{ !cancelled() }}
         working-directory: e2e
         run: node --test table.test.ts
       # Estos equipos no tienen salida de sonido: se instala una virtual.
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
+        if: ${{ !cancelled() }}
       - name: Silenciar apps
+        if: ${{ !cancelled() }}
         working-directory: e2e
         run: node --test sound.test.ts
       - uses: actions/upload-artifact@v7
@@ -91,7 +113,7 @@ jobs:
 
   publicar:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [servidor, linux, windows]
+    needs: [servidor, linux, windows, windows-pruebas]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
