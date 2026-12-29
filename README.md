@@ -67,9 +67,9 @@ En Linux, el motor con NVENC necesita librerías compatibles con Fedora 45 o Baz
 
 ## Cambiar de puesto
 
-Es como pasarse los controles en persona. Alguien mantiene medio segundo la combinación en su mando (**LB + RB + Select** si no la cambias) y una pantalla tapa el juego en todos los PC. Cada mando mueve su ficha entre P1, P2 y los demás puestos, y confirma con **A**. Al confirmar todos, cada uno controla su nuevo puesto. El juego no nota nada: ningún mando se desconecta.
+Es como pasarse los controles en persona. Alguien mantiene medio segundo la combinación en su mando (los dos botones superiores y el central izquierdo: **LB + RB + View** en Xbox, **L + R + −** en Nintendo) y una pantalla tapa el juego en todos los PC. Cada mando aparece con el nombre de su dueño, se mueve entre P1, P2 y los demás puestos, y confirma con el botón de abajo. El puesto toma color cuando alguien lo elige. Al confirmar todos, cada uno controla su nuevo puesto. El juego no nota nada: ningún mando se desconecta.
 
-La combinación se elige en **Ajustes**, presionándola en un mando o marcando los botones. También se abre con **Cambiar puestos**, en tu PC o en el menú de quien está conectado.
+La combinación se elige en **Ajustes › Mandos**, tocando los botones del dibujo o con **Elegir con el mando**. También se abre con **Cambiar puestos**, en tu PC o en el menú de quien está conectado.
 
 En Linux tu propio mando también participa. Para eso, mientras compartes entra al juego a través de un mando virtual:
 
@@ -83,11 +83,11 @@ El ícono casi transparente de la esquina abre el menú: volumen, pantalla compl
 
 ## Formato de video
 
-En **Ajustes** puedes elegir H.265 o AV1, que se ven más nítidos a la misma velocidad. Solo aparecen los que codifica tu tarjeta de video; por ejemplo, las NVIDIA de la serie 30 manejan H.265 pero no AV1. A quien no pueda recibir el formato elegido le llega H.264, y si a alguien no le aparece la imagen, su app se pasa sola a H.264. La app de Linux todavía no recibe H.265.
+En **Ajustes › Video** puedes elegir H.265 o AV1, que se ven más nítidos a la misma velocidad. Solo aparecen los que codifica tu tarjeta de video; por ejemplo, las NVIDIA de la serie 30 manejan H.265 pero no AV1. A quien no pueda recibir el formato elegido le llega H.264, y si a alguien no le aparece la imagen, su app se pasa sola a H.264. La app de Linux todavía no recibe H.265.
 
 ## Silenciar apps
 
-En **Ajustes** de tu PC, la sección «Qué apps oyen tus amigos» muestra las apps con sonido. Apaga las que no quieras transmitir: tú las sigues oyendo y tus amigos no. Sirve sobre todo para Discord, cuando ya están en la misma llamada. Se puede cambiar mientras juegan y queda guardado en ese PC.
+En **Ajustes › Sonido** de tu PC se ven las apps con sonido. Apaga las que no quieras transmitir: tú las sigues oyendo y tus amigos no. Sirve sobre todo para Discord, cuando ya están en la misma llamada. Se puede cambiar mientras juegan y queda guardado en ese PC.
 
 - El sonido se separa por programa. Si usas Discord en el navegador, tendrás que silenciar el navegador completo.
 - En Windows, mientras haya alguna app silenciada, tus amigos tampoco oyen los avisos del sistema.

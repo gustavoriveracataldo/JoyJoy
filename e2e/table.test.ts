@@ -73,11 +73,12 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   // Derek va al puesto 1 y confirma. Nada de eso llega al juego.
   const [seen1, seen2] = [p1.lines.length, p2.lines.length]
   await tap(14)
-  await table.locator('.token[data-you][data-seat="1"]').waitFor()
+  await table.locator('.player[data-seat="1"]', { hasText: 'Derek' }).waitFor()
   if (process.env.SHOTS) await derek.screenshot({ path: join(process.env.SHOTS, 'mesa-amigo.png') })
   own.command('3 16 1')
   own.command('3 16 0')
-  await table.locator('.token[data-seat="2"]:not([data-you])').waitFor()
+  await table.locator('.player[data-seat="2"]', { hasText: 'Gus' }).waitFor()
+  assert.equal(await table.getByText('Tú', { exact: true }).count(), 0, 'todos se ven por su nombre')
   await tap(0)
   await table.getByText('Listo, a jugar').waitFor()
   if (process.env.SHOTS) await derek.screenshot({ path: join(process.env.SHOTS, 'mesa-lista.png') })
@@ -93,7 +94,7 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   await p2.see('1 305 1')
   own.command('1 305 0')
   assert.ok(![...p1.lines, ...p2.lines].includes('gone'))
-  await gus.locator('.couch li', { hasText: 'Tú' }).locator('.seat', { hasText: 'P2' }).waitFor()
+  await gus.locator('.couch li', { hasText: 'Gus' }).locator('.seat', { hasText: 'P2' }).waitFor()
   await gus.locator('.couch li', { hasText: 'Derek' }).locator('.seat', { hasText: 'P1' }).waitFor()
   await derek.locator('.menu .seat', { hasText: 'P1' }).waitFor({ state: 'attached' })
   if (process.env.SHOTS) {
@@ -104,7 +105,7 @@ test('dos personas se cambian los controles con una combinación de botones', { 
     await derek.keyboard.press('Escape')
     await gus.screenshot(to('jugando'))
     await gus.getByRole('button', { name: 'Ajustes' }).click()
-    await gus.setViewportSize({ width: 900, height: 1500 })
+    await gus.getByRole('tab', { name: 'Mandos' }).click()
     await gus.screenshot(to('ajustes'))
     await gus.getByRole('button', { name: 'Cerrar' }).click()
   }
@@ -121,7 +122,7 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   own.command('3 16 0')
   own.command('1 304 1')
   own.command('1 304 0')
-  await gus.locator('.couch li', { hasText: 'Tú' }).locator('.seat', { hasText: 'P1' }).waitFor()
+  await gus.locator('.couch li', { hasText: 'Gus' }).locator('.seat', { hasText: 'P1' }).waitFor()
   await table.waitFor({ state: 'detached' })
 
   // Y con la combinación en ese mando, que también la cierra.

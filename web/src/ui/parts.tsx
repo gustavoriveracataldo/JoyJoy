@@ -51,7 +51,7 @@ export function useAction(): [run: (f: () => Promise<unknown>) => Promise<boolea
 
 export const ErrorText = ({ children }: { children?: ReactNode }) => (children ? <p className="error" role="alert">{children}</p> : null)
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, wide, onClose, children }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = ref.current!
@@ -59,7 +59,7 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
     return () => d.close()
   }, [])
   return (
-    <dialog ref={ref} aria-label={title} onCancel={(e) => { e.preventDefault(); onClose() }} onClick={(e) => e.target === ref.current && onClose()}>
+    <dialog ref={ref} aria-label={title} data-wide={wide} onCancel={(e) => { e.preventDefault(); onClose() }} onClick={(e) => e.target === ref.current && onClose()}>
       <div className="dialog-body">
         <header className="row spread"><h2>{title}</h2><button className="quiet" onClick={onClose}>Cerrar</button></header>
         {children}

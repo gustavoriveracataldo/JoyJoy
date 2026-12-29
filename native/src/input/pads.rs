@@ -264,7 +264,7 @@ impl Pads {
         }
     }
 
-    /// Lo que se muestra en la pantalla de puestos, visto por `owner`.
+    /// Lo que se muestra en la pantalla de puestos. Es igual para todos, salvo el aviso para quien está en este PC.
     pub fn view(&self, owner: &str) -> Value {
         let Some(table) = &self.table else { return json!({"t": "table", "open": false}) };
         let players: Vec<_> = self
@@ -273,7 +273,7 @@ impl Pads {
             .map(|p| {
                 json!({
                     "id": p.id, "name": if p.owner == LOCAL { &self.host } else { &p.name }, "pad": p.index, "seat": p.seat, "at": p.at,
-                    "ready": p.ready, "away": p.gone.is_some(), "you": p.owner == owner,
+                    "ready": p.ready, "away": p.gone.is_some(),
                 })
             })
             .collect();

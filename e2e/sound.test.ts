@@ -81,6 +81,7 @@ async function hears(page: Page, game: boolean, discord: boolean, what: string) 
 async function setHeard(page: Page, app: string, on: boolean) {
   await page.locator('.host', { hasText: 'Este PC' }).getByRole('button', { name: 'Ajustes' }).click()
   const dialog = page.getByRole('dialog')
+  await dialog.getByRole('tab', { name: 'Sonido' }).click()
   await dialog.getByRole('switch', { name: 'Juego' }).waitFor()
   assert.equal(await dialog.getByRole('switch', { name: /joyjoy|electron/i }).count(), 0)
   await dialog.getByRole('switch', { name: app, checked: !on }).click()

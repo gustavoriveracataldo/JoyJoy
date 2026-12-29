@@ -61,15 +61,35 @@ test('dos amigos con formatos distintos al mismo tiempo', { timeout: 60_000 }, a
     await gus.getByRole('button', { name: 'Cerrar' }).click()
     await gus.getByRole('button', { name: 'Ajustes' }).click()
   }
-  // De paso, la combinación: con un solo botón no deja guardar.
+  // De paso, la combinación: se toca en el dibujo, y con un solo botón no deja guardar.
+  await gus.getByRole('tab', { name: 'Mandos' }).click()
   const combo = gus.getByRole('group', { name: 'Combinación de botones' })
-  for (const name of ['LB', 'RB']) await combo.getByRole('button', { name, exact: true }).click()
+  for (const name of ['Superior izquierdo', 'Superior derecho']) await combo.getByRole('button', { name, exact: true }).click()
   assert.ok(await gus.getByRole('button', { name: 'Guardar' }).isDisabled())
-  // También se puede presionar en un mando.
-  await gus.evaluate(() => { (window as any).__plug(0); (window as any).__press(0, 10, 1); (window as any).__press(0, 11, 1) })
-  await combo.getByRole('button', { name: 'L3', pressed: true }).waitFor()
-  assert.deepEqual(await combo.getByRole('button', { pressed: true }).allTextContents(), ['L3', 'R3'])
-  await gus.evaluate(() => { (window as any).__press(0, 10, 0); (window as any).__press(0, 11, 0) })
+  // También se graba con un mando, pero solo si se pide: jugar con los ajustes abiertos no la cambia.
+  const chosen = () => combo.getByRole('button', { pressed: true }).evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')))
+  const sticks = (value: number) => gus.evaluate((v) => { for (const b of [10, 11]) (window as any).__press(0, b, v) }, value)
+  await gus.evaluate(() => (window as any).__plug(0))
+  await sticks(1)
+  await combo.locator('[data-held]').nth(1).waitFor()
+  await sticks(0)
+  await combo.locator('[data-held]').first().waitFor({ state: 'detached' })
+  assert.deepEqual(await chosen(), ['Central izquierdo'])
+  await gus.getByRole('button', { name: 'Elegir con el mando' }).click()
+  await sticks(1)
+  await gus.locator('.combo [data-held]').nth(1).waitFor()
+  await sticks(0)
+  await gus.getByText('Clic del stick izquierdo + Clic del stick derecho').waitFor()
+  assert.deepEqual(await chosen(), ['Clic del stick izquierdo', 'Clic del stick derecho'])
+  // Si falta algo en otra pestaña, al guardar se muestra esa.
+  const nameField = gus.getByLabel('Nombre')
+  await gus.getByRole('tab', { name: 'Este PC' }).click()
+  const pcName = await nameField.inputValue()
+  await nameField.fill('')
+  await gus.getByRole('tab', { name: 'Video' }).click()
+  await gus.getByRole('button', { name: 'Guardar' }).click()
+  await nameField.waitFor()
+  await nameField.fill(pcName)
   await gus.getByRole('button', { name: 'Guardar' }).click()
   await gus.getByRole('dialog').waitFor({ state: 'detached' })
 
