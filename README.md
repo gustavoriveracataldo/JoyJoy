@@ -88,6 +88,8 @@ Es como pasarse los controles en persona. Alguien mantiene medio segundo la comb
 
 **Dos en el mismo puesto.** Si dos confirman el mismo, lo manejan entre los dos: el juego recibe los botones de ambos como si fueran un solo mando. Sirve para repartirse los personajes de un equipo en juegos como *Marvel vs. Capcom 3* o *Dragon Ball FighterZ*. El puesto que sobra queda conectado y quieto, y para separarse cada uno elige el suyo de nuevo.
 
+**Un puesto que nadie usa.** También se puede elegir, incluso sin nadie conectado: sirve para probar un juego como P1 y después como P2. El que dejas queda conectado y quieto. Si alguien se va, su puesto queda libre para que otro lo tome.
+
 La combinación se elige en **Ajustes › Mandos**, tocando los botones del dibujo o con **Elegir con el mando**. También se abre con **Cambiar puestos**, en tu PC o en el menú de quien está conectado.
 
 En Linux tu propio mando también participa. Para eso, mientras compartes entra al juego a través de un mando virtual:

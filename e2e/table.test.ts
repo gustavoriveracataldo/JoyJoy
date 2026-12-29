@@ -151,6 +151,31 @@ test('dos personas se cambian los controles con una combinación de botones', { 
     await derek.waitForTimeout(200)
   }
 
+  // Gus pasa a P2 y sacan a Derek, que tenía P1: el puesto sigue ahí y Gus puede volver, y probar los dos estando solo.
+  const move = async (to: -1 | 1, seat: string) => {
+    await gus.getByRole('button', { name: 'Cambiar puestos' }).click()
+    await derek.waitForTimeout(300)
+    for (const line of [`3 16 ${to}`, '3 16 0', '1 304 1', '1 304 0']) own.command(line)
+    if (await table.isVisible()) await tap(0)
+    await gus.locator('.couch li', { hasText: 'Gus' }).locator('.seat', { hasText: seat }).waitFor()
+    await derek.waitForTimeout(1200)
+  }
+  const plays = async (pad: Watch, other: Watch) => {
+    const [mark, quiet] = [pad.lines.length, other.lines.length]
+    own.command('1 305 1')
+    own.command('1 305 0')
+    await until(() => pad.lines.slice(mark).includes('1 305 0'), 'el botón de Gus en su puesto')
+    assert.deepEqual(other.lines.slice(quiet), [], 'el otro puesto sigue enchufado y quieto')
+  }
+  await move(1, 'P2')
+  await plays(p2, p1)
+  await gus.getByRole('button', { name: 'Sacar a Derek' }).click()
+  await derek.getByText('Te desconectaron de la sesión.').waitFor()
+  await move(-1, 'P1')
+  await plays(p1, p2)
+  await move(1, 'P2')
+  await plays(p2, p1)
+
   await gus.getByRole('button', { name: 'Dejar de compartir' }).click()
   await Promise.all([p1.see('gone'), p2.see('gone')])
 })

@@ -85,10 +85,19 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Err(e) = result {
         eprintln!("{e:#}");
-        std::process::exit(2);
+        leave(2);
     }
-    // Sin esperar a los hilos de captura: el sistema libera todo al salir.
-    std::process::exit(0);
+    leave(0)
+}
+
+/// Sale sin esperar a los hilos de captura ni a la limpieza de las bibliotecas: el sistema libera todo.
+/// La del driver de NVIDIA se traba para siempre si en ese momento se está cerrando el codificador.
+#[cfg(target_os = "linux")]
+fn leave(code: i32) -> ! {
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    unsafe { _exit(code) }
 }
 
 #[cfg(not(target_os = "linux"))]

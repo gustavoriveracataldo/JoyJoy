@@ -23,12 +23,14 @@ export function Table({ table, owner, onClose }: { table: TableState; owner: str
   const name = (p: Player) => p.name || owner || 'Jugador'
   const several = (p: Player) => players.filter((o) => o.name === p.name).length > 1
   const waiting = players.filter((p) => !p.ready && !p.away)
-  const alone = players.length < 2
+  const here = players.filter((p) => !p.away)
+  const alone = here.length < 2
   const by = table.by || owner
   let status = by ? `${by} pidió cambiar de puesto` : 'El juego espera'
   const shared = seats.map((n) => ({ n, who: players.filter((p) => p.at === n && !p.away) })).find(({ who }) => who.length > 1)
-  if (done) status = shared ? `${list.format(shared.who.map(name))} manejan P${shared.n} entre los dos` : 'Cada mando ya controla su nuevo puesto'
-  else if (alone) status = 'Con otro mando conectado podrán intercambiarse'
+  if (done && alone) status = `Ahora juegas como P${here[0]?.at ?? 1}`
+  else if (done) status = shared ? `${list.format(shared.who.map(name))} manejan P${shared.n} entre los dos` : 'Cada mando ya controla su nuevo puesto'
+  else if (alone) status = 'Puedes jugar como cualquiera de ellos y volver cuando quieras'
   else if (waiting.length < players.length) {
     const who = [...new Set(waiting.map(name))]
     status = `${who.length > 1 ? 'Faltan' : 'Falta'} ${list.format(who)}`
