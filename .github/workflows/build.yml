@@ -8,6 +8,17 @@ permissions:
   contents: read
 
 jobs:
+  servidor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - working-directory: server
+        run: npm ci && npm run check && npm test
+      - working-directory: web
+        run: npm ci && npm run build
+
   linux:
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
@@ -16,6 +27,8 @@ jobs:
       - run: >
           dnf -y --setopt=install_weak_deps=False install rust cargo gcc cmake pkgconf-pkg-config clang-devel glibc-static
           gstreamer1-devel gstreamer1-plugins-base-devel ffmpeg-free-devel systemd-devel pulseaudio-libs-devel nodejs npm git
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: native }
       - working-directory: native
         run: |
           cargo test --release --lib
@@ -23,8 +36,6 @@ jobs:
           RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --no-default-features --bin joyjoy-input --target x86_64-unknown-linux-gnu
           mkdir -p ../app/bin/linux
           cp target/release/joyjoy-host target/x86_64-unknown-linux-gnu/release/joyjoy-input ../app/bin/linux/
-      - working-directory: server
-        run: npm ci && npm run check && npm test
       - working-directory: app
         run: npm ci && npx electron-builder --linux --x64 --publish never
       - uses: actions/upload-artifact@v7
@@ -37,6 +48,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: native }
       - working-directory: native
         # Estático: así no depende de que ese PC tenga las librerías de Visual C++.
         env: { RUSTFLAGS: "-C target-feature=+crt-static" }
@@ -50,7 +63,7 @@ jobs:
       # Lo que sigue solo prueba: los instaladores ya quedaron guardados.
       - name: Preparar las pruebas
         run: |
-          echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe | tee /dev/stderr | grep '"t":"ready"'
+          reply=$(echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe) && echo "$reply" && [[ $reply == *'"t":"ready"'* ]]
           (cd server && npm ci) && (cd web && npm ci && npm run build) && (cd e2e && npm ci)
           echo "JOYJOY_APP=$(cygpath -m "$PWD/app/dist/win-unpacked/JoyJoy.exe")" >> "$GITHUB_ENV"
           echo "JOYJOY_BIN=$(cygpath -m "$PWD/native/target/release")" >> "$GITHUB_ENV"
@@ -69,7 +82,7 @@ jobs:
 
   publicar:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [servidor, linux, windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
