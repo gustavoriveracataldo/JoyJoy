@@ -1,14 +1,12 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 
-const icon = (path: ReactNode, wide = 24) => <svg viewBox={`0 0 ${wide} 24`} width={(wide * 22) / 24} height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
+const icon = (path: ReactNode) => <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
 const screen = <rect x="2.500" y="4" width="19" height="13" rx="2.500" />
-const pad = <><path d="M7.500 7h9a5 5 0 0 1 4.900 4l.8 4.200a2.300 2.300 0 0 1-4 2L16 15H8l-2.200 2.200a2.300 2.300 0 0 1-4-2L2.600 11a5 5 0 0 1 4.900-4z" /><path d="M8 9.500v3M6.500 11h3M15.500 11h.01M17.500 11h.01" /></>
 const person = <><circle cx="10" cy="8" r="3.500" /><path d="M3.500 19.500a6.500 6.500 0 0 1 13 0" /></>
 
 export const ICONS = {
   audio: icon(<><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" /><path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11" /></>),
-  gamepad: icon(pad),
-  invite: icon(<>{pad}<path d="M28 4.500v6M25 7.500h6" /></>, 32),
+  gamepad: icon(<><path d="M7.500 7h9a5 5 0 0 1 4.900 4l.8 4.200a2.300 2.300 0 0 1-4 2L16 15H8l-2.200 2.200a2.300 2.300 0 0 1-4-2L2.600 11a5 5 0 0 1 4.900-4z" /><path d="M8 9.500v3M6.500 11h3M15.500 11h.01M17.500 11h.01" /></>),
   keyboard: icon(<><rect x="2.500" y="6" width="19" height="12" rx="2.500" /><path d="M6.500 10h.01M10 10h.01M14 10h.01M17.500 10h.01M8 14h8" /></>),
   mouse: icon(<><rect x="6.500" y="3" width="11" height="18" rx="5.500" /><path d="M12 7v3.500" /></>),
   share: icon(<>{screen}<path d="M8 21h8M12 13.500v-6M9.500 9.500 12 7l2.500 2.500" /></>),

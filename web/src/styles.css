@@ -94,7 +94,6 @@ label.check { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75r
 .couch { display: grid; margin-bottom: -0.6rem; border-top: 1px solid var(--line); font-size: 1.1rem; }
 .couch li { display: flex; align-items: center; gap: 0.4rem 1rem; flex-wrap: wrap; min-height: 3.9rem; padding-block: 0.4rem; }
 .couch li + li { border-top: 1px solid var(--line); }
-.couch li[data-free] { color: var(--muted); }
 .seat {
   display: inline-grid; place-items: center; min-width: 3.4rem; height: 2.6rem; border-radius: 11px; font-size: 1.2rem; font-weight: 850;
   background: var(--seat, var(--raised)); color: var(--ink); font-variant-numeric: tabular-nums;
@@ -110,7 +109,7 @@ label.check { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75r
 .tools button.icon.primary:hover { background: #523d8c; color: var(--text); }
 .tools > button.primary { margin-inline: 0.6rem; }
 .tools > .error { order: 1; flex-basis: 100%; }
-/* El mando propio y los puestos libres van en la misma columna que el mando de los amigos. */
+/* El mando propio va en la misma columna que el de los amigos. */
 .couch[data-guests] .tools.own { padding-right: calc(3 * 2.75rem); }
 .perms { display: flex; }
 .perms button, .light { --behind: var(--surface); position: relative; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; min-height: 0; padding: 0; transition: background 0.12s, color 0.12s; }

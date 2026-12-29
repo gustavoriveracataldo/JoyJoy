@@ -88,7 +88,7 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
   const pad = new Watch(lab, `${PAD} 2`)
   await beto.evaluate(() => (window as any).__plug(0))
   await pad.see('ready 045e:028e')
-  await ana.locator('.couch li:not([data-free]) .seat', { hasText: 'P2' }).waitFor()
+  await ana.locator('.couch .seat', { hasText: 'P2' }).waitFor()
   await beto.evaluate(() => (window as any).__press(0, 3, 1))
   await pad.see('1 308 1') // botón Y
   await lights(ana, 'Beto', 'Mando', true)
