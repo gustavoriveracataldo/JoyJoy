@@ -54,7 +54,7 @@ jobs:
         # Estático: así no depende de que ese PC tenga las librerías de Visual C++.
         env: { RUSTFLAGS: "-C target-feature=+crt-static" }
         run: |
-          cargo build --release --no-default-features --bin joyjoy-input --example tone
+          cargo build --release --no-default-features --bin joyjoy-input --example tone --example padwatch
           mkdir -p ../app/bin/win && cp target/release/joyjoy-input.exe ../app/bin/win/
       - working-directory: app
         run: npm ci && npx electron-builder --win --x64 --publish never
@@ -71,6 +71,15 @@ jobs:
       - name: Dos apps conectadas entre sí
         working-directory: e2e
         run: node --test app.test.ts
+      - name: Instalar ViGEmBus
+        run: |
+          curl -sSfL -o vigem.exe https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe
+          echo "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a *vigem.exe" | sha256sum -c
+          MSYS_NO_PATHCONV=1 timeout 180 ./vigem.exe /exenoui /qn /norestart || echo "código $?"
+          reply=$(echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe) && echo "$reply" && [[ $reply == *'"padProblem":null'* ]]
+      - name: Mandos virtuales y cambio de puestos
+        working-directory: e2e
+        run: node --test table.test.ts
       # Estos equipos no tienen salida de sonido: se instala una virtual.
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
       - name: Silenciar apps

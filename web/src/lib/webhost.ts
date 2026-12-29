@@ -1,7 +1,7 @@
 // Compartir desde Windows: la captura y la codificación por hardware las hace Chromium,
 // y los mandos, el teclado y el mouse los aplica el programa nativo `joyjoy-input`.
 // Habla el mismo protocolo que el motor de Linux (native/src/linux/engine.rs).
-import type { HostSettings, Perms } from '../../../server/src/types.ts'
+import { type Codec, DEFAULT_SETTINGS, type HostSettings, type Perms } from '../../../server/src/types.ts'
 import type { Desktop } from './desktop.ts'
 import { type Mix, openMix } from './mix.ts'
 
@@ -17,12 +17,14 @@ export class WebHost {
   #ws?: WebSocket
   #stopped = false
   #retry = 500
-  #settings: HostSettings = { fps: 60, maxKbps: 20_000, maxHeight: 0 }
+  #settings: HostSettings = DEFAULT_SETTINGS
   #stream?: MediaStream
   #starting = false
   #peers = new Map<string, Peer>()
   #onUnlinked: () => void
   #padProblem?: string
+  #seats: number[] = []
+  #owner = ''
   /** Hay apps silenciadas: se transmite la mezcla de la app y no el sonido completo del sistema. */
   #muting: boolean
   #mix?: Promise<Mix>
@@ -50,6 +52,8 @@ export class WebHost {
       this.#retry = 500
       this.#hello()
       this.#announce()
+      this.#send({ t: 'seats', seats: this.#seats })
+      void hardwareCodecs().then((codecs) => this.#send({ t: 'codecs', codecs }))
     }
     ws.onmessage = (e) => {
       queue = queue.then(() => this.#onServer(JSON.parse(e.data))).catch((err) => console.error('host:', err))
@@ -103,13 +107,18 @@ export class WebHost {
   async #onServer(m: any) {
     switch (m.t) {
       case 'welcome':
+        this.#owner = m.owner ?? ''
+      // falls through
       case 'settings':
-        this.#settings = m.settings
+        this.#settings = { ...DEFAULT_SETTINGS, ...m.settings }
+        this.#setTable()
         for (const p of this.#peers.values()) void this.#tune(p)
         return
       case 'share.start':
         // Sin esperar: elegir pantalla puede tardar y no debe frenar otros mensajes.
         return void this.#startSharing()
+      case 'table':
+        return this.#desktop.input({ t: 'table', open: m.open })
       case 'share.stop':
         this.#stopSharing()
         return this.#announce()
@@ -138,6 +147,12 @@ export class WebHost {
         }
       }
     }
+  }
+
+  /** La combinación que abre la pantalla de puestos. En Linux, además, el mando de este PC participa mientras se comparte. */
+  #setTable() {
+    const { combo, ownPad } = this.#settings
+    this.#desktop.input({ t: 'settings', combo, own: ownPad && !!this.#stream && this.#desktop.platform === 'linux', host: this.#owner })
   }
 
   async #startSharing() {
@@ -171,6 +186,7 @@ export class WebHost {
       if (!this.#starting || this.#stopped) stream.getTracks().forEach((t) => t.stop())
       else {
         this.#stream = stream
+        this.#setTable()
         if (this.#muting) await this.#switchSound()
       }
     } catch (e) {
@@ -181,13 +197,14 @@ export class WebHost {
   }
   #stopSharing() {
     this.#starting = false
-    this.#closePeers()
+    this.#closePeers(true)
     this.#stream?.getTracks().forEach((t) => t.stop())
     this.#stream = undefined
+    this.#setTable()
     this.#closeMix()
   }
 
-  async #accept(m: { peerId: string; identity: string; perms: Perms; iceServers: RTCIceServer[] }) {
+  async #accept(m: { peerId: string; identity: string; name: string; perms: Perms; iceServers: RTCIceServer[] }) {
     const id = m.peerId
     const video = this.#stream?.getVideoTracks()[0]
     if (!video) return this.#send({ t: 'peer.state', peerId: id, state: 'closed' })
@@ -202,7 +219,7 @@ export class WebHost {
     }
     const peer: Peer = { pc, ctl, early: [], timeout: window.setTimeout(closed, 30_000), perms: m.perms }
     this.#peers.set(id, peer)
-    this.#desktop.input({ t: 'open', peer: id, identity: m.identity, perms: m.perms })
+    this.#desktop.input({ t: 'open', peer: id, identity: m.identity, name: m.name, perms: m.perms })
 
     pad.binaryType = 'arraybuffer'
     pad.onmessage = (e) => this.#desktop.input({ t: 'pad', peer: id, b: [...new Uint8Array(e.data)] })
@@ -219,10 +236,14 @@ export class WebHost {
 
     // Cada pista en su propio grupo, para que el video no espere al audio.
     peer.video = pc.addTrack(video, new MediaStream())
-    const h264 = RTCRtpSender.getCapabilities('video')?.codecs ?? []
-    const transceiver = pc.getTransceivers().find((t) => t.sender === peer.video)
-    // H.264 primero: es el formato que las GPU codifican por hardware.
-    transceiver?.setCodecPreferences([...h264].sort((a, b) => Number(b.mimeType === 'video/H264') - Number(a.mimeType === 'video/H264')))
+    // Primero el formato elegido y después H.264: quien no pueda recibir uno usa el siguiente.
+    const order = [this.#settings.codec, 'h264'].map((c) => `video/${c}`)
+    const rank = (c: { mimeType: string }) => {
+      const i = order.indexOf(c.mimeType.toLowerCase())
+      return i < 0 ? order.length : i
+    }
+    const codecs = [...(RTCRtpSender.getCapabilities('video')?.codecs ?? [])].sort((a, b) => rank(a) - rank(b))
+    pc.getTransceivers().find((t) => t.sender === peer.video)?.setCodecPreferences(codecs)
     peer.audio = pc.addTransceiver('audio', { direction: 'sendonly', streams: [new MediaStream()] }).sender
     await this.#setAudio(peer)
     const offer = await pc.createOffer()
@@ -252,17 +273,32 @@ export class WebHost {
     peer.pc.close()
     this.#desktop.input({ t: 'close', peer: id, forget: !!forget })
   }
-  #closePeers() {
-    for (const id of [...this.#peers.keys()]) this.#drop(id, false)
+  /** Con `forget` no se guardan los puestos: los mandos virtuales desaparecen al instante. */
+  #closePeers(forget = false) {
+    for (const id of [...this.#peers.keys()]) this.#drop(id, forget)
   }
-  #onInput(m: { t: string; peer: string; d?: string; slots?: number[]; padProblem?: string }) {
+  #onInput(m: { t: string; peer: string; d?: string; slots?: number[]; seats?: number[]; padProblem?: string }) {
     if (m.t === 'ready') {
       this.#padProblem = m.padProblem ?? undefined
       return this.#hello()
+    }
+    if (m.t === 'seats') {
+      this.#seats = m.seats ?? []
+      return this.#send({ t: 'seats', seats: this.#seats })
     }
     const peer = this.#peers.get(m.peer)
     if (!peer) return
     if (m.t === 'slots') this.#send({ t: 'peer.state', peerId: m.peer, state: 'slots', slots: m.slots })
     if (m.t === 'ctl' && peer.ctl.readyState === 'open') peer.ctl.send(m.d!)
   }
+}
+
+/** Formatos que este PC codifica por hardware. H.264 está siempre, aunque sea en el procesador. */
+async function hardwareCodecs(): Promise<Codec[]> {
+  const can = async (codec: Codec, contentType: string) => {
+    const video = { contentType, width: 1920, height: 1080, bitrate: 20_000_000, framerate: 60 }
+    const info = await navigator.mediaCapabilities.encodingInfo({ type: 'webrtc', video }).catch(() => undefined)
+    return info?.supported && info.powerEfficient ? [codec] : []
+  }
+  return ['h264', ...(await can('h265', 'video/H265')), ...(await can('av1', 'video/AV1'))]
 }

@@ -10,8 +10,28 @@ export const FULL_PERMS: Perms = { audio: true, gamepad: true, keyboard: true, m
 export interface Access { perms: Perms; auto: boolean }
 export const DEFAULT_ACCESS: Access = { perms: DEFAULT_PERMS, auto: false }
 
-export interface HostSettings { fps: number; maxKbps: number; maxHeight: number }
-export const DEFAULT_SETTINGS: HostSettings = { fps: 60, maxKbps: 20_000, maxHeight: 0 }
+export type Codec = 'h264' | 'h265' | 'av1'
+export const CODECS: readonly Codec[] = ['h264', 'h265', 'av1']
+
+/** Botones de la combinación, por su bit (ver `input::combo` en native/src/input/pads.rs). */
+export const COMBO_BUTTONS = {
+  LB: 1 << 4, RB: 1 << 5, LT: 1 << 16, RT: 1 << 17, Select: 1 << 8, Start: 1 << 9, Guía: 1 << 6, L3: 1 << 10, R3: 1 << 11,
+  A: 1, B: 1 << 1, X: 1 << 2, Y: 1 << 3, Arriba: 1 << 12, Abajo: 1 << 13, Izquierda: 1 << 14, Derecha: 1 << 15,
+} as const
+const COMBO_MASK = Object.values(COMBO_BUTTONS).reduce((a: number, b) => a | b, 0)
+
+export interface HostSettings {
+  fps: number; maxKbps: number; maxHeight: number
+  /** Formato preferido; quien no pueda recibirlo recibe H.264. */
+  codec: Codec
+  /** Botones que abren la pantalla de puestos. */
+  combo: number
+  /** El mando de quien está en el PC también cambia de puesto (solo Linux). */
+  ownPad: boolean
+}
+export const DEFAULT_SETTINGS: HostSettings = {
+  fps: 60, maxKbps: 20_000, maxHeight: 0, codec: 'h264', combo: COMBO_BUTTONS.LB | COMBO_BUTTONS.RB | COMBO_BUTTONS.Select, ownPad: true,
+}
 
 export interface Identity { key: string; name: string; userId?: string }
 export type ShareState = 'off' | 'starting' | 'on'
@@ -23,6 +43,10 @@ export interface HostView {
   id: string; name: string; online: boolean; platform?: Platform; share: ShareState; error?: string
   /** Por qué ese PC no puede recibir mandos, si no puede. */
   padProblem?: string
+  /** Formatos que ese PC codifica por hardware, además de H.264. */
+  codecs: Codec[]
+  /** Números de jugador de los mandos de ese PC. */
+  seats: number[]
   video?: string; settings: HostSettings; peers: PeerView[]; invites: { code: string; expiresAt: string }[]
 }
 export interface FriendView {
@@ -65,8 +89,17 @@ export function cleanSettings(v: unknown, base: HostSettings = DEFAULT_SETTINGS)
     fps: clamp(o.fps, 30, 144, base.fps),
     maxKbps: clamp(o.maxKbps, 2_000, 80_000, base.maxKbps),
     maxHeight: clamp(o.maxHeight, 0, 4320, base.maxHeight),
+    codec: CODECS.find((c) => c === o.codec) ?? base.codec,
+    combo: cleanCombo(o.combo) || base.combo,
+    ownPad: typeof o.ownPad === 'boolean' ? o.ownPad : base.ownPad,
   }
 }
+/** Al menos dos botones, para que no se abra jugando. */
+export function cleanCombo(v: unknown): number {
+  const bits = typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= COMBO_MASK ? v & COMBO_MASK : 0
+  return bits & (bits - 1) ? bits : 0
+}
+export const cleanCodecs = (v: unknown): Codec[] => (Array.isArray(v) ? CODECS.filter((c) => v.includes(c)) : [])
 export function cleanName(v: unknown, max = 32): string {
   return typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, max) : ''
 }

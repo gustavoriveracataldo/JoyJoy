@@ -9,6 +9,7 @@ import { Login } from './Login.tsx'
 import { Pair } from './Pair.tsx'
 import { Play } from './Play.tsx'
 import { ScreenPicker } from './ScreenPicker.tsx'
+import { TableWindow } from './Table.tsx'
 
 let listeners: (() => void)[] = []
 export function go(path: string) {
@@ -22,7 +23,10 @@ const usePath = () =>
     return () => { listeners = listeners.filter((x) => x !== f) }
   }, () => location.pathname)
 
-export function App() {
+/** La ventana que tapa el juego no usa la cuenta ni se conecta al servidor: solo muestra lo que le pasa la app. */
+export const App = () => (location.pathname === '/mesa' ? <TableWindow /> : <Main />)
+
+function Main() {
   const path = usePath()
   const { state } = useServer()
   const [boot, setBoot] = useState<'loading' | 'ready' | string>('loading')

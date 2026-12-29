@@ -1,80 +1,590 @@
-//! Reparto de mandos virtuales: a quién pertenece cada número de jugador.
+//! La mesa: qué mando de verdad maneja cada mando virtual.
+//!
+//! Para el juego los mandos virtuales («puestos») no cambian. Cambiar de puesto es cambiar quién los maneja,
+//! como pasarse los controles en persona. Mientras la mesa está abierta, el juego ve todos los mandos quietos.
 
-use super::{PadState, RumbleSink, backend};
+use super::{PadState, Rumble, RumbleSink, backend, button};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Cuánto se guarda el puesto de alguien que se cayó, para que vuelva con el mismo número.
 pub const HOLD: Duration = Duration::from_secs(60);
-/// El jugador 1 es quien está frente al PC; los amigos ocupan del 2 al 8.
-const SLOTS: std::ops::RangeInclusive<u8> = 2..=8;
+/// Dueño de los mandos enchufados en este PC.
+pub const LOCAL: &str = "este-pc";
+const LAST_SEAT: u8 = 8;
+/// Cuánto hay que mantener la combinación, para que no salte jugando.
+const COMBO_HOLD: Duration = Duration::from_millis(500);
+/// Al terminar, la mesa muestra un instante cómo quedaron los puestos.
+const SHOW_RESULT: Duration = Duration::from_millis(900);
+/// Si nadie toca nada, la mesa se cierra sola y el juego sigue.
+const ABANDONED: Duration = Duration::from_secs(45);
 
-struct Slot {
-    number: u8,
-    owner: String,
-    index: u8,
-    pad: backend::Pad,
-    rumble: RumbleSink,
-    released: Option<Instant>,
+/// Bits de la combinación: los de `button`, más los dos gatillos.
+pub mod combo {
+    use super::button;
+    pub const LT: u32 = 1 << 16;
+    pub const RT: u32 = 1 << 17;
+    pub const DEFAULT: u32 = (button::LB | button::RB | button::BACK) as u32;
 }
 
-#[derive(Default)]
+pub type RumbleOut = Arc<dyn Fn(Rumble) + Send + Sync>;
+
+pub trait Device: Send {
+    fn apply(&mut self, state: PadState);
+}
+impl Device for backend::Pad {
+    fn apply(&mut self, state: PadState) {
+        backend::Pad::apply(self, state);
+    }
+}
+type Open = fn(u8, RumbleSink) -> Result<Box<dyn Device>, String>;
+
+struct Seat {
+    device: Box<dyn Device>,
+    rumble: RumbleSink,
+}
+
+/// Un mando de verdad, de un amigo o de este PC. Siempre tiene exactamente un puesto.
+struct Player {
+    /// Identifica al mando en la pantalla de puestos sin revelar la cuenta de su dueño.
+    id: u32,
+    owner: String,
+    index: u8,
+    name: String,
+    out: RumbleOut,
+    seat: u8,
+    raw: PadState,
+    gone: Option<Instant>,
+    /// Al cerrar la mesa se espera a que suelte los botones: el que confirmó no debe llegar al juego.
+    muted: bool,
+    combo_since: Option<Instant>,
+    combo_used: bool,
+    // En la mesa:
+    at: u8,
+    ready: bool,
+    side: i8,
+}
+
+struct Table {
+    by: String,
+    touched: Instant,
+    done: Option<Instant>,
+}
+
 pub struct Pads {
-    slots: Vec<Slot>,
+    open: Open,
+    seats: BTreeMap<u8, Seat>,
+    players: Vec<Player>,
+    table: Option<Table>,
+    combo: u32,
+    next_id: u32,
+    version: u64,
+    /// Aviso para quien está en este PC, por ejemplo si su mando no puede cambiar de puesto.
+    note: Option<String>,
+    /// Cómo se llama quien está en este PC.
+    host: String,
+}
+
+impl Default for Pads {
+    fn default() -> Self {
+        Pads::new(|number, rumble| Ok(Box::new(backend::Pad::open(number, rumble)?)))
+    }
+}
+
+fn at_rest(s: &PadState) -> bool {
+    s.buttons == 0 && s.lt < 40 && s.rt < 40
+}
+
+/// Hacia dónde apunta la cruceta o el stick izquierdo. Al volver al centro exige bajar más, para no rebotar.
+fn side(s: &PadState, before: i8) -> i8 {
+    let pressed = |bit| (s.buttons & bit != 0) as i8;
+    let cross = pressed(button::RIGHT) - pressed(button::LEFT);
+    let limit = if before == 0 { 18_000 } else { 9_000 };
+    match s.lx {
+        _ if cross != 0 => cross,
+        x if x > limit => 1,
+        x if x < -limit => -1,
+        _ => 0,
+    }
+}
+
+fn pressed(s: &PadState) -> u32 {
+    s.buttons as u32 | if s.lt > 100 { combo::LT } else { 0 } | if s.rt > 100 { combo::RT } else { 0 }
 }
 
 impl Pads {
-    /// Entrega un mando a `owner`. Si ya tenía uno guardado, recupera el mismo.
-    pub fn claim(&mut self, owner: &str, index: u8) -> Result<(u8, RumbleSink), String> {
-        self.purge(Instant::now());
-        if let Some(slot) = self.find(owner, index) {
-            slot.released = None;
-            return Ok((slot.number, slot.rumble.clone()));
+    fn new(open: Open) -> Self {
+        Pads { open, seats: BTreeMap::new(), players: vec![], table: None, combo: combo::DEFAULT, next_id: 0, version: 0, note: None, host: String::new() }
+    }
+
+    /// Cambia cada vez que hay algo nuevo que mostrar o avisar.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+    pub fn set_combo(&mut self, combo: u32) {
+        self.combo = combo;
+        self.version += 1;
+    }
+    pub fn set_host(&mut self, name: String) {
+        self.host = name;
+    }
+    pub fn set_note(&mut self, note: Option<String>) {
+        if self.note != note {
+            self.note = note;
+            self.version += 1;
         }
-        let free = SLOTS.clone().find(|n| self.slots.iter().all(|s| s.number != *n));
-        let number = match free {
+    }
+
+    /// Entrega un puesto a un mando. Si ya tenía uno guardado, recupera el mismo.
+    pub fn claim(&mut self, owner: &str, index: u8, name: &str, out: RumbleOut) -> Result<u8, String> {
+        self.purge(Instant::now());
+        if let Some(p) = self.find(owner, index) {
+            (p.gone, p.name, p.out, p.muted) = (None, name.into(), out, true);
+            let seat = p.seat;
+            self.changed();
+            return Ok(seat);
+        }
+        // El 1 es de quien está frente al PC, juegue con mando o con teclado.
+        let first = if owner == LOCAL || self.players.iter().any(|p| p.owner == LOCAL) { 1 } else { 2 };
+        let number = match (first..=LAST_SEAT).find(|n| !self.seats.contains_key(n)) {
             Some(n) => n,
             None => {
                 // Todo ocupado: se usa el puesto guardado hace más tiempo, si hay alguno.
-                let (i, _) = self
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| Some((i, s.released?)))
-                    .min_by_key(|(_, at)| *at)
-                    .ok_or("Ya no quedan puestos para más mandos.")?;
-                self.slots.remove(i).number
+                let held = self.players.iter().filter(|p| p.seat >= first).filter_map(|p| Some((p.gone?, p.seat)));
+                let (_, seat) = held.min().ok_or("Ya no quedan puestos para más mandos.")?;
+                self.remove(seat);
+                seat
             }
         };
         let rumble = RumbleSink::default();
-        let pad = backend::Pad::open(number, rumble.clone())?;
-        self.slots.push(Slot { number, owner: owner.into(), index, pad, rumble: rumble.clone(), released: None });
-        Ok((number, rumble))
+        let device = (self.open)(number, rumble.clone())?;
+        self.seats.insert(number, Seat { device, rumble });
+        self.next_id += 1;
+        self.players.push(Player {
+            id: self.next_id,
+            owner: owner.into(),
+            index,
+            name: name.into(),
+            out,
+            seat: number,
+            raw: PadState::default(),
+            gone: None,
+            muted: false,
+            combo_since: None,
+            combo_used: false,
+            at: number,
+            ready: false,
+            side: 0,
+        });
+        self.changed();
+        Ok(number)
     }
 
-    pub fn apply(&mut self, owner: &str, index: u8, state: PadState) {
-        if let Some(slot) = self.find(owner, index) {
-            slot.pad.apply(state);
-        }
-    }
-
-    /// Suelta el mando. Con `hold` queda enchufado y en reposo, a la espera de que vuelva su dueño.
+    /// Suelta el mando. Con `hold` su puesto queda enchufado y en reposo, a la espera de que vuelva.
     pub fn release(&mut self, owner: &str, index: u8, hold: bool) {
-        if let Some(slot) = self.find(owner, index) {
-            slot.pad.apply(PadState::default());
-            slot.rumble.set(None);
-            slot.released = Some(Instant::now());
+        let Some(p) = self.find(owner, index) else { return };
+        (p.raw, p.gone, p.at, p.ready, p.side, p.combo_since) = (PadState::default(), Some(Instant::now()), p.seat, false, 0, None);
+        let seat = p.seat;
+        if hold {
+            self.drive(seat, PadState::default());
+        } else {
+            self.remove(seat);
         }
-        if !hold {
-            self.slots.retain(|s| !(s.owner == owner && s.index == index));
+        self.changed();
+        self.settle();
+    }
+    pub fn release_all(&mut self, owner: &str) {
+        for index in self.seats_of(owner).into_keys() {
+            self.release(owner, index, false);
         }
     }
 
     /// Desconecta los mandos cuya espera ya terminó.
     pub fn purge(&mut self, now: Instant) {
-        self.slots.retain(|s| s.released.is_none_or(|at| now.saturating_duration_since(at) < HOLD));
+        let over = |p: &&Player| p.gone.is_some_and(|at| now.saturating_duration_since(at) >= HOLD);
+        let seats: Vec<u8> = self.players.iter().filter(over).map(|p| p.seat).collect();
+        for seat in seats {
+            self.remove(seat);
+            self.changed();
+        }
     }
 
-    fn find(&mut self, owner: &str, index: u8) -> Option<&mut Slot> {
-        self.slots.iter_mut().find(|s| s.owner == owner && s.index == index)
+    /// Puestos de los mandos conectados de alguien: índice del mando y número de jugador.
+    pub fn seats_of(&self, owner: &str) -> BTreeMap<u8, u8> {
+        self.players.iter().filter(|p| p.owner == owner && p.gone.is_none()).map(|p| (p.index, p.seat)).collect()
+    }
+
+    /// Estado nuevo de un mando: va al juego o, si la mesa está abierta, mueve su ficha.
+    pub fn apply(&mut self, owner: &str, index: u8, state: PadState) {
+        let Some(i) = self.players.iter().position(|p| p.owner == owner && p.index == index) else { return };
+        let before = std::mem::replace(&mut self.players[i].raw, state);
+        if self.check_combo(i, Instant::now()) {
+            return;
+        }
+        match &self.table {
+            Some(t) if t.done.is_none() => self.navigate(i, before, state),
+            Some(_) => {}
+            None => {
+                let p = &mut self.players[i];
+                p.muted &= !at_rest(&state);
+                if !p.muted {
+                    let seat = p.seat;
+                    self.drive(seat, state);
+                }
+            }
+        }
+    }
+
+    /// Llamar varias decenas de veces por segundo.
+    pub fn tick(&mut self, now: Instant) {
+        self.purge(now);
+        for i in 0..self.players.len() {
+            self.check_combo(i, now);
+        }
+        let Some(table) = &self.table else { return };
+        match table.done {
+            Some(at) if now.saturating_duration_since(at) >= SHOW_RESULT => self.resume(),
+            None if now.saturating_duration_since(table.touched) >= ABANDONED => self.finish(),
+            _ => {}
+        }
+    }
+
+    pub fn table_open(&self) -> bool {
+        self.table.is_some()
+    }
+    /// Abre o cierra la mesa. Sin `open`, hace lo contrario de lo que hay.
+    pub fn set_table(&mut self, by: &str, open: Option<bool>) {
+        let now = self.table.is_some();
+        match open.unwrap_or(!now) {
+            true if !now => self.begin(by),
+            false if now => self.finish(),
+            _ => {}
+        }
+    }
+
+    /// Lo que se muestra en la pantalla de puestos, visto por `owner`.
+    pub fn view(&self, owner: &str) -> Value {
+        let Some(table) = &self.table else { return json!({"t": "table", "open": false}) };
+        let players: Vec<_> = self
+            .players
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id, "name": if p.owner == LOCAL { &self.host } else { &p.name }, "pad": p.index, "seat": p.seat, "at": p.at,
+                    "ready": p.ready, "away": p.gone.is_some(), "you": p.owner == owner,
+                })
+            })
+            .collect();
+        json!({
+            "t": "table", "open": true, "done": table.done.is_some(), "by": if table.by.is_empty() { &self.host } else { &table.by }, "combo": self.combo,
+            "seats": self.seats.keys().collect::<Vec<_>>(), "players": players,
+            "note": self.note.as_ref().filter(|_| owner == LOCAL),
+        })
+    }
+
+    fn find(&mut self, owner: &str, index: u8) -> Option<&mut Player> {
+        self.players.iter_mut().find(|p| p.owner == owner && p.index == index)
+    }
+    fn drive(&mut self, seat: u8, state: PadState) {
+        if let Some(seat) = self.seats.get_mut(&seat) {
+            seat.device.apply(state);
+        }
+    }
+    fn remove(&mut self, seat: u8) {
+        self.seats.remove(&seat);
+        self.players.retain(|p| p.seat != seat);
+        self.players.iter_mut().filter(|p| p.at == seat).for_each(|p| (p.at, p.ready) = (p.seat, false));
+    }
+    /// Conecta la vibración de cada puesto con quien lo maneja ahora.
+    fn changed(&mut self) {
+        self.version += 1;
+        for (number, seat) in &self.seats {
+            let player = self.players.iter().find(|p| p.seat == *number && p.gone.is_none() && self.table.is_none());
+            let out = player.map(|p| p.out.clone());
+            seat.rumble.set(out.map(|out| Box::new(move |r: Rumble| out(r)) as _));
+        }
+    }
+
+    /// Devuelve `true` si la combinación acaba de abrir o cerrar la mesa.
+    fn check_combo(&mut self, i: usize, now: Instant) -> bool {
+        let p = &mut self.players[i];
+        if self.combo == 0 || pressed(&p.raw) & self.combo != self.combo {
+            (p.combo_since, p.combo_used) = (None, false);
+            return false;
+        }
+        let since = *p.combo_since.get_or_insert(now);
+        if p.combo_used || now.saturating_duration_since(since) < COMBO_HOLD {
+            return false;
+        }
+        p.combo_used = true;
+        let name = p.name.clone();
+        self.set_table(&name, None);
+        true
+    }
+
+    fn begin(&mut self, by: &str) {
+        if self.players.iter().all(|p| p.gone.is_some()) {
+            return;
+        }
+        for p in &mut self.players {
+            (p.at, p.ready, p.side) = (p.seat, false, side(&p.raw, 0));
+            (p.out)(Rumble { strong: 0, weak: 0, ms: 0 });
+        }
+        self.seats.values_mut().for_each(|s| s.device.apply(PadState::default()));
+        self.table = Some(Table { by: by.into(), touched: Instant::now(), done: None });
+        self.changed();
+    }
+
+    fn navigate(&mut self, i: usize, before: PadState, now: PadState) {
+        let p = &self.players[i];
+        let turned = side(&now, p.side);
+        let step = if turned != p.side && !p.ready { turned } else { 0 };
+        let next = match step {
+            1 => self.seats.keys().find(|n| **n > p.at),
+            -1 => self.seats.keys().rev().find(|n| **n < p.at),
+            _ => None,
+        };
+        let at = next.copied().unwrap_or(p.at);
+        let hit = |bit| now.buttons & !before.buttons & bit != 0;
+        let taken = self.players.iter().any(|o| o.ready && o.at == at);
+        let p = &mut self.players[i];
+        let was = (p.at, p.ready);
+        (p.side, p.at) = (turned, at);
+        if hit(button::A) && !taken {
+            p.ready = true;
+        } else if hit(button::B) {
+            if p.ready { p.ready = false } else { p.at = p.seat }
+        }
+        if (p.at, p.ready) == was {
+            return;
+        }
+        let confirmed = p.ready && !was.1;
+        self.version += 1;
+        if let Some(table) = &mut self.table {
+            table.touched = Instant::now();
+        }
+        if confirmed {
+            self.settle();
+        }
+    }
+
+    /// Termina cuando nadie tiene nada que decidir: todos confirmaron, o al último le queda un solo puesto.
+    fn settle(&mut self) {
+        if self.table.as_ref().is_none_or(|t| t.done.is_some()) {
+            return;
+        }
+        let waiting = self.players.iter().filter(|p| p.gone.is_none() && !p.ready).count();
+        let ready = self.players.iter().filter(|p| p.ready).count();
+        if waiting == 0 || (waiting == 1 && ready > 0 && self.seats.len() == ready + 1) {
+            self.finish();
+        }
+    }
+
+    /// Reparte los puestos. Manda quien confirmó; después, quien no se movió de su sitio.
+    fn finish(&mut self) {
+        if self.table.as_ref().is_none_or(|t| t.done.is_some()) {
+            return;
+        }
+        let mut free: Vec<u8> = self.seats.keys().copied().collect();
+        let mut result: Vec<Option<u8>> = vec![None; self.players.len()];
+        let rules: [fn(&Player) -> Option<u8>; 4] = [
+            |p| p.ready.then_some(p.at),
+            |p| (p.at == p.seat).then_some(p.seat),
+            |p| Some(p.at),
+            |p| Some(p.seat),
+        ];
+        for wish in rules {
+            for (p, seat) in self.players.iter().zip(&mut result).filter(|(_, seat)| seat.is_none()) {
+                if let Some(i) = wish(p).and_then(|n| free.iter().position(|f| *f == n)) {
+                    *seat = Some(free.remove(i));
+                }
+            }
+        }
+        let mut free = free.into_iter();
+        for (p, seat) in self.players.iter_mut().zip(result) {
+            p.seat = seat.or_else(|| free.next()).unwrap_or(p.seat);
+            (p.at, p.ready) = (p.seat, p.gone.is_none());
+        }
+        if let Some(table) = &mut self.table {
+            table.done = Some(Instant::now());
+        }
+        self.changed();
+    }
+
+    /// Cierra la pantalla y devuelve los mandos al juego.
+    fn resume(&mut self) {
+        self.table = None;
+        let mut moved = vec![];
+        for p in &mut self.players {
+            (p.ready, p.muted) = (false, !at_rest(&p.raw));
+            if !p.muted {
+                moved.push((p.seat, p.raw));
+            }
+        }
+        moved.into_iter().for_each(|(seat, state)| self.drive(seat, state));
+        self.changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::Mutex;
+
+    thread_local!(static GAME: RefCell<BTreeMap<u8, PadState>> = const { RefCell::new(BTreeMap::new()) });
+    struct Fake(u8);
+    impl Device for Fake {
+        fn apply(&mut self, state: PadState) {
+            GAME.with_borrow_mut(|g| g.insert(self.0, state));
+        }
+    }
+    /// Botones que ve el juego en un puesto.
+    fn game(seat: u8) -> u16 {
+        GAME.with_borrow(|g| g.get(&seat).map_or(0, |s| s.buttons))
+    }
+
+    fn table(owners: &[&str]) -> Pads {
+        let mut pads = Pads::new(|n, _| Ok(Box::new(Fake(n))));
+        for o in owners {
+            pads.claim(o, 0, o, Arc::new(|_| {})).unwrap();
+        }
+        pads
+    }
+    fn hold(p: &mut Pads, who: &str, buttons: u16) {
+        p.apply(who, 0, PadState { buttons, ..Default::default() });
+    }
+    fn tap(p: &mut Pads, who: &str, buttons: u16) {
+        hold(p, who, buttons);
+        hold(p, who, 0);
+    }
+    fn seat(p: &Pads, who: &str) -> u8 {
+        p.seats_of(who)[&0]
+    }
+    fn later(ms: u64) -> Instant {
+        Instant::now() + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn dos_se_cambian_los_controles() {
+        let mut p = table(&[LOCAL, "derek"]);
+        assert_eq!((seat(&p, LOCAL), seat(&p, "derek")), (1, 2));
+        hold(&mut p, LOCAL, button::X);
+        assert_eq!(game(1), button::X);
+
+        // La combinación hay que mantenerla; al abrir, el juego ve los mandos quietos.
+        let combo = combo::DEFAULT as u16;
+        hold(&mut p, "derek", combo);
+        assert!(!p.table_open());
+        p.tick(later(600));
+        assert!(p.table_open());
+        assert_eq!((game(1), game(2)), (0, 0));
+        p.tick(later(1200));
+        assert!(p.table_open(), "mantenerla no la vuelve a cerrar");
+        hold(&mut p, "derek", 0);
+
+        // Derek va al 1 y confirma: a la otra persona solo le queda el 2.
+        tap(&mut p, "derek", button::LEFT);
+        assert_eq!((game(1), game(2)), (0, 0));
+        hold(&mut p, "derek", button::A);
+        assert_eq!((seat(&p, LOCAL), seat(&p, "derek")), (2, 1));
+        assert_eq!(p.view(LOCAL)["done"], true);
+
+        // El botón con que confirmó no llega al juego hasta que lo suelta.
+        p.tick(later(1000));
+        assert!(!p.table_open());
+        hold(&mut p, "derek", button::A);
+        assert_eq!(game(1), 0);
+        tap(&mut p, "derek", 0);
+        hold(&mut p, "derek", button::A);
+        hold(&mut p, LOCAL, 0);
+        hold(&mut p, LOCAL, button::Y);
+        assert_eq!((game(1), game(2)), (button::A, button::Y));
+    }
+
+    #[test]
+    fn con_tres_manda_quien_confirma() {
+        let mut p = table(&[LOCAL, "ana", "beto"]);
+        p.set_table("ana", Some(true));
+        // Ana se mueve al 1 y confirma. Nadie más puede confirmar ahí.
+        tap(&mut p, "ana", button::LEFT);
+        tap(&mut p, "ana", button::A);
+        tap(&mut p, LOCAL, button::A);
+        assert_eq!(p.view(LOCAL)["players"][0]["ready"], false);
+        assert_eq!(p.view(LOCAL)["done"], false);
+        // B deshace; el stick también mueve, un puesto por empujón.
+        tap(&mut p, "ana", button::B);
+        tap(&mut p, "ana", button::A);
+        for lx in [30_000, 31_000, 12_000, 30_000, 0, 30_000] {
+            p.apply(LOCAL, 0, PadState { lx, ..Default::default() });
+        }
+        assert_eq!(p.view(LOCAL)["players"][0]["at"], 3);
+        tap(&mut p, LOCAL, button::A);
+        assert_eq!([LOCAL, "ana", "beto"].map(|w| seat(&p, w)), [3, 1, 2]);
+    }
+
+    #[test]
+    fn cerrar_sin_confirmar_no_le_quita_el_puesto_a_nadie() {
+        let mut p = table(&[LOCAL, "ana", "beto"]);
+        p.set_table("", None);
+        tap(&mut p, LOCAL, button::RIGHT);
+        p.set_table("", None);
+        assert_eq!([LOCAL, "ana", "beto"].map(|w| seat(&p, w)), [1, 2, 3]);
+        p.tick(later(1000));
+        // Pero si dos se cruzan, el cambio vale.
+        p.set_table("", Some(true));
+        tap(&mut p, LOCAL, button::RIGHT);
+        tap(&mut p, "ana", button::LEFT);
+        p.set_table("", Some(false));
+        assert_eq!([LOCAL, "ana", "beto"].map(|w| seat(&p, w)), [2, 1, 3]);
+    }
+
+    #[test]
+    fn quien_se_va_no_traba_la_mesa() {
+        let mut p = table(&["ana", "beto"]);
+        assert_eq!((seat(&p, "ana"), seat(&p, "beto")), (2, 3), "el 1 queda para quien está en el PC");
+        p.set_table("ana", None);
+        tap(&mut p, "ana", button::RIGHT);
+        tap(&mut p, "ana", button::A);
+        assert_eq!((seat(&p, "ana"), seat(&p, "beto")), (3, 2));
+        p.tick(later(1000));
+        p.set_table("ana", None);
+        p.release("ana", 0, true);
+        p.release("beto", 0, true);
+        assert_eq!(p.view(LOCAL)["done"], true);
+        p.tick(later(1000));
+        // Al volver recuperan los puestos que habían elegido.
+        assert_eq!(p.claim("beto", 0, "beto", Arc::new(|_| {})), Ok(2));
+        p.purge(Instant::now() + HOLD);
+        assert_eq!(p.claim("ana", 0, "ana", Arc::new(|_| {})), Ok(3));
+        p.set_table("ana", Some(true));
+        p.tick(Instant::now() + ABANDONED);
+        p.tick(later(1000));
+        assert!(!p.table_open(), "si nadie decide, el juego sigue");
+        p.release_all("ana");
+        p.release_all("beto");
+        p.set_table("ana", Some(true));
+        assert!(!p.table_open(), "sin mandos no hay nada que cambiar");
+    }
+
+    #[test]
+    fn la_vibracion_sigue_a_quien_maneja_el_puesto() {
+        let felt: Arc<Mutex<Vec<&str>>> = Default::default();
+        let mut p = table(&[]);
+        for who in [LOCAL, "ana"] {
+            let felt = felt.clone();
+            p.claim(who, 0, who, Arc::new(move |r| if r.ms > 0 { felt.lock().unwrap().push(who) })).unwrap();
+        }
+        let shake = |p: &Pads| p.seats[&1].rumble.send(Rumble { strong: 1, weak: 1, ms: 100 });
+        shake(&p);
+        p.set_table("", Some(true));
+        shake(&p);
+        tap(&mut p, "ana", button::LEFT);
+        tap(&mut p, "ana", button::A);
+        p.tick(later(1000));
+        shake(&p);
+        assert_eq!(*felt.lock().unwrap(), [LOCAL, "ana"]);
     }
 }

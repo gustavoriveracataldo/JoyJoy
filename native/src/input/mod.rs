@@ -5,6 +5,8 @@
 
 mod guest;
 mod keymap;
+#[cfg(target_os = "linux")]
+mod local;
 mod pads;
 
 #[cfg(target_os = "linux")]
@@ -20,10 +22,42 @@ pub fn pad_problem() -> Option<String> {
 }
 
 pub use guest::{Guest, Shared};
-pub use pads::{Pads, HOLD};
+#[cfg(target_os = "linux")]
+pub use local::Local;
+pub use pads::{HOLD, LOCAL, Pads, combo};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Cada cuánto se revisan la mesa y los mandos.
+pub const TICK: Duration = Duration::from_millis(25);
+
+/// Lo que debe saber la app de este PC: la pantalla de puestos y los números de sus propios mandos.
+#[derive(Default)]
+pub struct Watch {
+    seen: u64,
+    table: bool,
+    seats: Vec<u8>,
+}
+
+impl Watch {
+    /// Avanza la mesa y devuelve lo que cambió desde la vez anterior.
+    pub fn look(&mut self, shared: &Shared) -> (Option<Value>, Option<Vec<u8>>) {
+        let mut pads = shared.pads.lock().unwrap();
+        pads.tick(Instant::now());
+        if pads.version() == self.seen {
+            return (None, None);
+        }
+        self.seen = pads.version();
+        let was = std::mem::replace(&mut self.table, pads.table_open());
+        let seats: Vec<u8> = pads.seats_of(LOCAL).into_values().collect();
+        let moved = seats != self.seats;
+        self.seats.clone_from(&seats);
+        ((was || self.table).then(|| pads.view(LOCAL)), moved.then_some(seats))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

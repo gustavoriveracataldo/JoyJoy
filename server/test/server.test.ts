@@ -8,7 +8,7 @@ import { WebSocket } from 'ws'
 import { createApp } from '../src/app.ts'
 import { openDb } from '../src/db.ts'
 import { iceServers, RateLimiter } from '../src/security.ts'
-import { cleanName, cleanPerms, cleanSettings } from '../src/types.ts'
+import { cleanCombo, cleanName, cleanPerms, cleanSettings, DEFAULT_SETTINGS } from '../src/types.ts'
 
 let base = ''
 let app: ReturnType<typeof createApp>
@@ -118,7 +118,7 @@ test('flujo completo: amigos, solicitud, aprobación, señalización, reconexió
   host.send({ t: 'share', state: 'on', video: '1920×1080' })
   await guest.next('state', (m) => m.state.friends[0]?.hosts.length === 1)
 
-  guest.send({ t: 'join', hostId })
+  guest.send({ t: 'join', hostId, codecs: ['av1', 'h264', 'otro'] })
   await guest.next('pending')
   const { peerId, name } = await host.next('peer.request')
   assert.equal(name, 'CARLOS')
@@ -139,6 +139,15 @@ test('flujo completo: amigos, solicitud, aprobación, señalización, reconexió
   assert.deepEqual((await host.next('signal')).data, { sdp: 'respuesta' })
   host.send({ t: 'peer.state', peerId, state: 'connected', slots: [2] })
   await owner.next('state', (m) => m.state.hosts[0].peers[0]?.slots[0] === 2)
+
+  // Qué formatos entiende cada lado, y la pantalla para cambiar de puesto, que solo abre quien es dueño.
+  assert.deepEqual(accepted.codecs, ['h264', 'av1'])
+  host.send({ t: 'codecs', codecs: ['h264', 'h265', 'otro'] })
+  host.send({ t: 'seats', seats: [1, 99, 'x'] })
+  await owner.next('state', (m) => m.state.hosts[0].codecs.join() === 'h264,h265' && m.state.hosts[0].seats.join() === '1')
+  guest.send({ t: 'table', hostId, open: true })
+  owner.send({ t: 'table', hostId })
+  assert.deepEqual(await host.next('table'), { t: 'table' })
 
   owner.send({ t: 'perms', hostId, peerId, perms: { keyboard: true } })
   assert.equal((await host.next('peer.perms')).perms.keyboard, true)
@@ -320,7 +329,9 @@ test('utilidades: TURN temporal, límites y limpieza de datos', () => {
   assert.ok(turn!.credential)
   const l = new RateLimiter(2, 1000)
   assert.deepEqual([l.allow('a', 0), l.allow('a', 1), l.allow('a', 2), l.allow('b', 2), l.allow('a', 1001)], [true, true, false, true, true])
-  assert.deepEqual(cleanSettings({ fps: 9999, maxKbps: 'x' }), { fps: 144, maxKbps: 20000, maxHeight: 0 })
+  assert.deepEqual(cleanSettings({ fps: 9999, maxKbps: 'x', codec: 'vp8', combo: 1, ownPad: 1 }), { ...DEFAULT_SETTINGS, fps: 144 })
+  assert.deepEqual(cleanSettings({ codec: 'av1', combo: 3 << 10, ownPad: false }), { ...DEFAULT_SETTINGS, codec: 'av1', combo: 3 << 10, ownPad: false })
+  assert.deepEqual([3, 1 << 16 | 1 << 17, 2, 0, -1, 1.5, 1 << 20, 'x'].map(cleanCombo), [3, 3 << 16, 0, 0, 0, 0, 0, 0])
   assert.equal(cleanPerms({ keyboard: 'sí' }).keyboard, false)
   assert.equal(cleanName('  a\u0000\u202eb  '), 'ab')
 })

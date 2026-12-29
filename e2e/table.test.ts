@@ -1,0 +1,186 @@
+// Pasarse los controles: el mando de quien comparte y el de un amigo se cambian de puesto sin que el juego lo note.
+import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { Lab, login, screenshot, until, waitVideo, Watch, WINDOWS } from './lib.ts'
+
+const lab = new Lab()
+after(() => lab.close())
+const engine = WINDOWS || process.env.ENGINE === 'web' ? 'web' : 'native'
+const shot = async (name: string) => {
+  const { png, color } = await screenshot(lab)
+  if (process.env.SHOTS) writeFileSync(join(process.env.SHOTS, `${name}.png`), png)
+  return color
+}
+
+test('dos personas se cambian los controles con una combinación de botones', { timeout: 70_000, skip: WINDOWS }, async () => {
+  // El motor solo toma este mando: los que haya enchufados de verdad no se tocan.
+  const own = lab.fakePad((process.env.JOYJOY_LOCAL_PADS = `Mando de prueba ${process.pid}`))
+  await lab.server()
+  const a = await lab.api('POST', 'register', { username: 'gus', name: 'Gus', password: 'contraseña-larga' })
+  const b = await lab.api('POST', 'register', { username: 'derek', name: 'Derek', password: 'contraseña-larga' })
+  await lab.api('POST', 'friends', { username: 'derek' }, a.cookie)
+  await lab.api('POST', 'friends', { username: 'gus' }, b.cookie)
+  const [gus, derek] = [await lab.app('gus', engine), await lab.page('derek')]
+  await Promise.all([login(gus, lab.url, 'gus'), login(derek, lab.url, 'derek')])
+
+  const [p1, p2] = [1, 2].map((n) => new Watch(lab, `JoyJoy X-Box 360 pad ${n}`)) as [Watch, Watch]
+  await gus.getByRole('button', { name: 'Compartir pantalla' }).click()
+  await p1.see('ready 045e:028e')
+  await gus.getByText('abre el juego después de compartir').waitFor()
+  await derek.getByRole('button', { name: 'Conectar', exact: true }).click()
+  await gus.getByRole('button', { name: /^Jugar/ }).click()
+  await waitVideo(derek)
+  await derek.evaluate(() => (window as any).__plug(0))
+  await p2.see('ready 045e:028e')
+
+  // Antes de cambiar, cada uno maneja el suyo.
+  const press = (button: number, value: number) => derek.evaluate(([b, v]) => (window as any).__press(0, b, v), [button, value] as const)
+  const tap = async (button: number) => {
+    await press(button, 1)
+    await derek.waitForTimeout(60)
+    await press(button, 0)
+    await derek.waitForTimeout(60)
+  }
+  own.command('1 304 1')
+  await p1.see('1 304 1')
+  own.command('1 304 0')
+  own.command('3 5 1023')
+  await p1.see('3 5 255') // gatillo, de 10 a 8 bits
+  own.command('3 5 0')
+  const before = await shot('mesa-antes')
+
+  // Derek mantiene LB + RB + Select: se tapa el juego en las dos pantallas y el mando virtual queda en reposo.
+  for (const button of [4, 5, 8]) await press(button, 1)
+  const table = derek.getByRole('dialog', { name: 'Cambiar de puesto' })
+  await table.waitFor()
+  await p2.see('1 310 0')
+  for (const button of [4, 5, 8]) await press(button, 0)
+  await table.getByText('Derek pidió cambiar de puesto').waitFor()
+  await table.getByText('Gus', { exact: true }).waitFor()
+  await until(async () => (await shot('mesa-host')).join() !== before.join(), 'la pantalla de puestos sobre el juego')
+  assert.deepEqual(await shot('mesa-host'), [18, 22, 28], 'tapa hasta la esquina')
+
+  // Derek va al puesto 1 y confirma. Nada de eso llega al juego.
+  const [seen1, seen2] = [p1.lines.length, p2.lines.length]
+  await tap(14)
+  await table.locator('.token[data-you][data-seat="1"]').waitFor()
+  if (process.env.SHOTS) await derek.screenshot({ path: join(process.env.SHOTS, 'mesa-amigo.png') })
+  own.command('3 16 1')
+  own.command('3 16 0')
+  await table.locator('.token[data-seat="2"]:not([data-you])').waitFor()
+  await tap(0)
+  await table.getByText('Listo, a jugar').waitFor()
+  if (process.env.SHOTS) await derek.screenshot({ path: join(process.env.SHOTS, 'mesa-lista.png') })
+  await table.waitFor({ state: 'detached' })
+  assert.deepEqual([p1.lines.length, p2.lines.length], [seen1, seen2], `llegó al juego: ${p1.lines.slice(seen1)} | ${p2.lines.slice(seen2)}`)
+  await until(async () => (await shot('mesa-despues')).join() === before.join(), 'que se vuelva a ver el juego')
+
+  // Ahora Derek es el jugador 1 y Gus el 2, sin que ningún mando se haya desenchufado.
+  await press(2, 1)
+  await p1.see('1 307 1')
+  await press(2, 0)
+  own.command('1 305 1')
+  await p2.see('1 305 1')
+  own.command('1 305 0')
+  assert.ok(![...p1.lines, ...p2.lines].includes('gone'))
+  await gus.locator('.couch li', { hasText: 'Tú' }).locator('.seat', { hasText: 'P2' }).waitFor()
+  await gus.locator('.couch li', { hasText: 'Derek' }).locator('.seat', { hasText: 'P1' }).waitFor()
+  await derek.locator('.menu .seat', { hasText: 'P1' }).waitFor({ state: 'attached' })
+  if (process.env.SHOTS) {
+    const to = (name: string) => ({ path: join(process.env.SHOTS!, `${name}.png`) })
+    await derek.screenshot(to('visor'))
+    await derek.getByRole('button', { name: 'Menú de JoyJoy' }).click()
+    await derek.screenshot(to('visor-menu'))
+    await derek.keyboard.press('Escape')
+    await gus.screenshot(to('jugando'))
+    await gus.getByRole('button', { name: 'Ajustes' }).click()
+    await gus.setViewportSize({ width: 900, height: 1500 })
+    await gus.screenshot(to('ajustes'))
+    await gus.getByRole('button', { name: 'Cerrar' }).click()
+  }
+  // La vibración también cambia de manos.
+  p1.command('rumble')
+  await until(() => derek.evaluate(() => (window as any).__rumbles.some((r: any) => r.duration === 300)), 'vibración del jugador 1 en el mando de Derek')
+  p2.command('rumble')
+  await own.see('rumble 49152 16384')
+
+  // Desde la app también se abre, y quien está en el PC puede confirmar con su mando.
+  await gus.getByRole('button', { name: 'Cambiar puestos' }).click()
+  await table.waitFor()
+  own.command('3 16 -1')
+  own.command('3 16 0')
+  own.command('1 304 1')
+  own.command('1 304 0')
+  await gus.locator('.couch li', { hasText: 'Tú' }).locator('.seat', { hasText: 'P1' }).waitFor()
+  await table.waitFor({ state: 'detached' })
+
+  await gus.getByRole('button', { name: 'Dejar de compartir' }).click()
+  await Promise.all([p1.see('gone'), p2.see('gone')])
+})
+
+// En Windows el mando de quien comparte no participa, pero sus amigos sí pueden cambiarse entre ellos.
+test('dos amigos se cambian de puesto en el PC de otro', { timeout: 70_000 }, async () => {
+  const lab = new Lab()
+  after(() => lab.close())
+  process.env.JOYJOY_LOCAL_PADS = 'ninguno'
+  await lab.server()
+  const owner = await lab.api('POST', 'register', { username: 'gus', name: 'Gus', password: 'contraseña-larga' })
+  for (const username of ['ana', 'beto']) {
+    const { cookie } = await lab.api('POST', 'register', { username, name: username, password: 'contraseña-larga' })
+    await lab.api('POST', 'friends', { username }, owner.cookie)
+    await lab.api('POST', 'friends', { username: 'gus' }, cookie)
+  }
+  const gus = await lab.app('gus', engine)
+  await login(gus, lab.url, 'gus')
+  await gus.getByText('Este PC', { exact: true }).waitFor()
+  await gus.getByRole('button', { name: 'Compartir pantalla' }).click()
+  await gus.getByRole('button', { name: 'Dejar de compartir' }).waitFor()
+  const friends = []
+  const pads = []
+  for (const [i, name] of ['ana', 'beto'].entries()) {
+    const page = await lab.page(name)
+    await login(page, lab.url, name)
+    await page.getByRole('button', { name: 'Conectar', exact: true }).click()
+    await gus.getByText(`${name} quiere entrar`).waitFor()
+    await gus.getByRole('button', { name: /^Jugar/ }).click()
+    await waitVideo(page)
+    const pad = new Watch(lab, WINDOWS ? String(i) : `JoyJoy X-Box 360 pad ${i + 2}`)
+    await page.evaluate(() => (window as any).__plug(0))
+    await pad.see('ready 045e:028e')
+    friends.push(page)
+    pads.push(pad)
+  }
+  const [ana, beto] = friends as [typeof gus, typeof gus]
+  const [p2, p3] = pads as [Watch, Watch]
+  const press = async (page: typeof gus, button: number, value: number) => {
+    await page.evaluate(([b, v]) => (window as any).__press(0, b, v), [button, value] as const)
+    await page.waitForTimeout(80)
+  }
+  await press(ana, 0, 1)
+  await p2.see('1 304 1')
+  await press(ana, 0, 0)
+  await p2.see('1 304 0')
+
+  const before = await screenshot(lab)
+  await gus.getByRole('button', { name: 'Cambiar puestos' }).click()
+  const tables = [ana, beto].map((p) => p.getByRole('dialog', { name: 'Cambiar de puesto' }))
+  await Promise.all(tables.map((t) => t.waitFor()))
+  await until(async () => (await screenshot(lab)).color.join() === '18,22,28' && before.color.join() !== '18,22,28', 'la pantalla de puestos sobre el escritorio')
+  if (process.env.SHOTS) writeFileSync(join(process.env.SHOTS, 'mesa-amigos.png'), (await screenshot(lab)).png)
+  await press(ana, 15, 1)
+  await press(ana, 15, 0)
+  await press(ana, 0, 1)
+  await Promise.all(tables.map((t) => t.waitFor({ state: 'detached' })))
+  await press(ana, 0, 0)
+  await press(ana, 2, 1)
+  await p3.see('1 307 1')
+  await press(beto, 3, 1)
+  await p2.see('1 308 1')
+  assert.ok(!p3.lines.includes('1 304 1'), 'confirmar no presiona nada en el juego')
+  assert.ok(![...p2.lines, ...p3.lines].includes('gone'))
+  p3.command('rumble')
+  await until(() => ana.evaluate(() => (window as any).__rumbles.length > 0), 'vibración en el mando de Ana')
+  await until(async () => (await screenshot(lab)).color.join() === before.color.join(), 'que se vuelva a ver el escritorio')
+})

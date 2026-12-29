@@ -117,7 +117,7 @@ for (const engine of (process.env.ENGINE?.split(',') ?? (WINDOWS ? ['web'] : ['n
     // Se recuerda: al volver a compartir, Discord sigue fuera desde el principio.
     await setHeard(me, 'Juego', false)
     await hears(friend, false, true, 'juego silenciado')
-    await friend.locator('.stage').hover()
+    await friend.getByRole('button', { name: 'Menú de JoyJoy' }).click()
     await friend.getByRole('button', { name: 'Salir' }).click()
     await me.getByRole('button', { name: 'Dejar de compartir' }).click()
     await me.reload()

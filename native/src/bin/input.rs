@@ -1,26 +1,29 @@
 //! Programa auxiliar de la app: recibe por stdin lo que envían los amigos y lo aplica en este PC.
 //! Un objeto JSON por línea en ambos sentidos. Termina cuando la app cierra stdin.
 
-use joyjoy::input::{Guest, Perms, Shared};
+use joyjoy::input::{Guest, Perms, Shared, TICK, Watch};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum Msg {
     /// Pregunta si este PC puede recibir mandos.
     Hello,
-    Open { peer: String, identity: String, perms: Perms },
+    Open { peer: String, identity: String, #[serde(default)] name: String, perms: Perms },
     Perms { peer: String, perms: Perms },
     /// Estado de mando: los 16 bytes del paquete.
     Pad { peer: String, b: Vec<u8> },
     Input { peer: String, d: String },
     Ctl { peer: String, d: String },
     Close { peer: String, #[serde(default)] forget: bool },
+    /// Combinación que abre la mesa, y si los mandos de este PC participan (solo en Linux).
+    Settings { combo: u32, #[serde(default)] own: bool, #[serde(default)] host: String },
+    /// Abrir o cerrar la mesa desde la app.
+    Table { #[serde(default)] open: Option<bool> },
 }
 
 fn emit(value: serde_json::Value) {
@@ -45,12 +48,23 @@ fn main() -> anyhow::Result<()> {
     let guests: Arc<Mutex<HashMap<String, Guest>>> = Default::default();
     std::thread::spawn({
         let (guests, shared) = (guests.clone(), shared.clone());
-        move || loop {
-            std::thread::sleep(Duration::from_millis(500));
-            guests.lock().unwrap().values_mut().for_each(Guest::tick);
-            shared.pads.lock().unwrap().purge(Instant::now());
+        move || {
+            let mut watch = Watch::default();
+            loop {
+                std::thread::sleep(TICK);
+                let (table, seats) = watch.look(&shared);
+                table.into_iter().for_each(emit);
+                seats.into_iter().for_each(|seats| emit(json!({"t": "seats", "seats": seats})));
+                for (peer, guest) in guests.lock().unwrap().iter_mut() {
+                    if guest.tick() {
+                        emit(json!({"t": "slots", "peer": peer, "slots": guest.slots()}));
+                    }
+                }
+            }
         }
     });
+    #[cfg(target_os = "linux")]
+    let mut local = None;
 
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -64,10 +78,23 @@ fn main() -> anyhow::Result<()> {
         let mut guests = guests.lock().unwrap();
         match msg {
             Msg::Hello => emit(json!({"t": "ready", "padProblem": joyjoy::input::pad_problem()})),
-            Msg::Open { peer, identity, perms } => {
+            Msg::Settings { combo, own, host } => {
+                shared.pads.lock().unwrap().set_combo(combo);
+                shared.pads.lock().unwrap().set_host(host);
+                #[cfg(target_os = "linux")]
+                match own {
+                    true if local.is_none() => local = Some(joyjoy::input::Local::start(shared.clone())),
+                    false => local = None,
+                    _ => {}
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = own;
+            }
+            Msg::Table { open } => shared.pads.lock().unwrap().set_table("", open),
+            Msg::Open { peer, identity, name, perms } => {
                 let id = peer.clone();
                 let out = Arc::new(move |d: String| emit(json!({"t": "ctl", "peer": id, "d": d})));
-                guests.insert(peer, Guest::new(&identity, perms, shared.clone(), out));
+                guests.insert(peer, Guest::new(&identity, &name, perms, shared.clone(), out));
             }
             Msg::Close { peer, forget } => {
                 if let Some(mut guest) = guests.remove(&peer) {

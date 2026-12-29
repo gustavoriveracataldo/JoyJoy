@@ -9,6 +9,8 @@ const root = join(import.meta.dirname, '..')
 export const WINDOWS = process.platform === 'win32'
 const electronPath = join(root, 'app/node_modules/electron/dist', WINDOWS ? 'electron.exe' : 'electron')
 const flags = WINDOWS ? [] : ['--no-sandbox', '--disable-gpu', '--ozone-platform=x11']
+// Los mandos enchufados de verdad en este equipo no participan en las pruebas.
+process.env.JOYJOY_LOCAL_PADS ??= 'ninguno'
 export const BIN = process.env.JOYJOY_BIN ?? '/target/release'
 
 export class Lab {
@@ -60,6 +62,14 @@ export class Lab {
     })
     this.#apps.push(app)
     return this.#prepare(await app.firstWindow(), name)
+  }
+  /** Un mando enchufado en este PC, que el motor puede tomar. */
+  fakePad(name: string) {
+    return new Watch(this, name, 'padfake')
+  }
+  /** Ejecuta algo en el proceso principal del navegador de pruebas. */
+  main<T>(f: (electron: typeof import('electron')) => Promise<T>): Promise<T> {
+    return this.#browser!.evaluate(f)
   }
   async #prepare(page: Page, name: string, init?: (page: Page) => Promise<unknown>) {
     page.setDefaultTimeout(15_000)
@@ -147,12 +157,25 @@ export const tone = (page: Page) =>
     return { hz: (max * ctx.sampleRate) / an.fftSize, db: bins[max]! }
   })
 
-/** Toma en exclusiva un dispositivo virtual y registra sus eventos (ver native/examples/padwatch.rs). */
+/** Lo que se ve en la pantalla del PC, con todas sus ventanas: la imagen y el color de la esquina inferior izquierda. */
+export async function screenshot(lab: Lab) {
+  const [png, color] = await lab.main(async ({ desktopCapturer }) => {
+    const [source] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1360, height: 860 } })
+    const image = source!.thumbnail
+    const { width, height } = image.getSize()
+    const [b, g, r] = image.getBitmap().subarray((width * (height - 3) + 3) * 4)
+    return [image.toPNG().toString('base64'), [r!, g!, b!]] as const
+  })
+  return { png: Buffer.from(png, 'base64'), color }
+}
+
+/** Un programa auxiliar con el que se habla por líneas: imprime lo que ve y recibe órdenes. */
 export class Watch {
   lines: string[] = []
   #child: ChildProcess
-  constructor(lab: Lab, name: string) {
-    this.#child = lab.spawn(join(BIN, 'examples/padwatch'), [name])
+  /** Por omisión toma en exclusiva un dispositivo virtual y registra sus eventos (ver native/examples/padwatch.rs). */
+  constructor(lab: Lab, name: string, tool = 'padwatch') {
+    this.#child = lab.spawn(join(BIN, 'examples', tool), [name])
     let rest = ''
     this.#child.stdout!.setEncoding('utf8').on('data', (d: string) => {
       const parts = (rest + d).split('\n')

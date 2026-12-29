@@ -1,7 +1,8 @@
-import { type PointerEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type PointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { REASONS, Viewer, type ViewerState } from '../lib/viewer.ts'
 import { go } from './App.tsx'
 import { Seat } from './parts.tsx'
+import { Table } from './Table.tsx'
 
 export function Play({ hostId }: { hostId: string }) {
   const [viewer, setViewer] = useState<Viewer>()
@@ -21,6 +22,8 @@ function Stage({ viewer }: { viewer: Viewer }) {
   const [volume, setVolume] = useState(1)
   const [blocked, setBlocked] = useState(false)
   const [awake, setAwake] = useState(true)
+  const [menu, setMenu] = useState(false)
+  const [fresh, setFresh] = useState(true)
   const playing = s.phase === 'playing'
 
   useEffect(() => { if (video.current) video.current.srcObject = s.video ?? null }, [s.video])
@@ -31,15 +34,30 @@ function Stage({ viewer }: { viewer: Viewer }) {
   }, [s.audio])
   useEffect(() => { audio.current!.volume = volume }, [volume])
 
-  // La barra se esconde sola mientras se juega.
+  // El cursor se esconde si no se mueve. Las indicaciones solo salen al empezar.
   useEffect(() => {
     if (!awake || !playing) return
     const t = setTimeout(() => setAwake(false), 3000)
     return () => clearTimeout(t)
   }, [awake, playing])
+  useEffect(() => {
+    if (!playing) return
+    const t = setTimeout(() => setFresh(false), 8000)
+    return () => clearTimeout(t)
+  }, [playing])
 
-  useKeyboard(viewer, playing && s.perms.keyboard)
-  const mouse = useMouse(viewer, stage, playing && s.perms.mouse)
+  // Con el menú o los puestos en pantalla, el teclado y el mouse son para ellos y no para el juego.
+  const free = playing && !menu && !s.table
+  useKeyboard(viewer, free && s.perms.keyboard)
+  const mouse = useMouse(viewer, stage, free && s.perms.mouse)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && e.code === 'KeyJ') setMenu((open) => !open)
+      else if (e.code === 'Escape') setMenu(false)
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [])
 
   const fullscreen = async () => {
     if (document.fullscreenElement) return document.exitFullscreen()
@@ -49,33 +67,81 @@ function Stage({ viewer }: { viewer: Viewer }) {
   }
   const seats = Object.values(s.slots)
   return (
-    <div className="stage" ref={stage} data-idle={(playing && !awake) || undefined} onPointerMove={() => setAwake(true)}>
+    <div className="stage" ref={stage} data-idle={(free && !awake) || undefined} onPointerMove={() => setAwake(true)}>
       <video ref={video} autoPlay muted playsInline {...mouse} onDoubleClick={() => !s.perms.mouse && void fullscreen()} />
       <audio ref={audio} />
       {!playing && <Waiting s={s} viewer={viewer} />}
 
-      <header className="bar">
-        <button onClick={() => go('/')}>Salir</button>
-        <strong>{s.hostName}</strong>
-        {playing && (seats.length
-          ? seats.map((n) => <Seat key={n} n={n} />)
-          : <span className="muted">{s.perms.gamepad ? 'Conecta tu mando y presiona un botón' : 'Solo estás mirando'}</span>)}
-        <span className="grow" />
-        {s.stats && (
-          <span className="stats" title={s.stats.relay ? 'La conexión pasa por el servidor de retransmisión' : 'Conexión directa entre ambos PC'}>
-            {Math.round(s.stats.rtt)} ms · {s.stats.fps} FPS · {s.stats.mbps.toFixed(1)} Mbps · {s.stats.height}p{s.stats.relay && ' · retransmitido'}
-            {s.stats.loss > 0.02 && <b> · {Math.round(s.stats.loss * 100)} % perdido</b>}
-          </span>
+      <Hub open={menu} onToggle={setMenu}>
+        <header className="row spread"><strong>{s.hostName}</strong><button onClick={() => go('/')}>Salir</button></header>
+        {playing && (
+          <div className="row wrap">
+            {seats.length
+              ? <>{seats.map((n) => <Seat key={n} n={n} />)}<button onClick={() => { setMenu(false); viewer.setTable(true) }}>Cambiar puestos</button></>
+              : <span className="muted">{s.perms.gamepad ? 'Conecta tu mando y presiona un botón' : 'Solo estás mirando'}</span>}
+          </div>
         )}
         <label className="volume">Volumen<input type="range" min={0} max={1} step={0.05} value={volume} onChange={(e) => setVolume(Number(e.target.value))} /></label>
-        <button onClick={() => void fullscreen()}>Pantalla completa</button>
-      </header>
+        <button onClick={() => { setMenu(false); void fullscreen() }}>Pantalla completa</button>
+        {s.stats && (
+          <p className="stats" title={s.stats.relay ? 'La conexión pasa por el servidor de retransmisión' : 'Conexión directa entre ambos PC'}>
+            {Math.round(s.stats.rtt)} ms · {s.stats.fps} FPS · {s.stats.mbps.toFixed(1)} Mbps · {s.stats.height}p {s.stats.codec}{s.stats.relay && ' · retransmitido'}
+            {s.stats.loss > 0.02 && <b> · {Math.round(s.stats.loss * 100)} % perdido</b>}
+          </p>
+        )}
+      </Hub>
+      {s.table && <Table table={s.table} owner={s.hostName} onClose={() => viewer.setTable(false)} />}
 
       <div className="toasts">
         {s.notice && <p role="alert">{s.notice}<button className="quiet" onClick={viewer.dismissNotice}>Entendido</button></p>}
         {playing && blocked && <p>Tu navegador silenció el sonido.<button className="primary" onClick={() => void audio.current!.play().then(() => setBlocked(false))}>Activar sonido</button></p>}
-        {playing && awake && s.perms.mouse && <p className="muted">Haz clic para controlar el mouse. Ctrl + Alt + J lo suelta.</p>}
+        {free && fresh && s.perms.gamepad && !seats.length && <p className="muted">Conecta tu mando y presiona un botón.</p>}
+        {free && fresh && s.perms.mouse && <p className="muted">Haz clic para controlar el mouse. Ctrl + Alt + J lo suelta y abre el menú.</p>}
       </div>
+    </div>
+  )
+}
+
+const PLACE = 'joyjoy.menu'
+/** Ícono que casi no se ve hasta acercar el mouse. Se puede arrastrar para que no tape nada del juego. */
+function Hub({ open, onToggle, children }: { open: boolean; onToggle: (open: boolean) => void; children: ReactNode }) {
+  const [at, setAt] = useState<[number, number]>(() => {
+    const [x, y] = (localStorage.getItem(PLACE) ?? '').split(',').map(Number)
+    return x! >= 0 && x! <= 1 && y! >= 0 && y! <= 1 ? [x!, y!] : [0, 0]
+  })
+  const drag = useRef<{ x: number; y: number; moved: boolean }>(undefined)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const outside = (e: Event) => box.current?.contains(e.target as Node) || onToggle(false)
+    addEventListener('pointerdown', outside, true)
+    return () => removeEventListener('pointerdown', outside, true)
+  }, [open, onToggle])
+  const style = { '--x': at[0], '--y': at[1] } as Record<string, number>
+  return (
+    <div className="hub" ref={box} style={style} data-right={at[0] > 0.5 || undefined} data-low={at[1] > 0.5 || undefined}>
+      <button aria-label="Menú de JoyJoy" aria-expanded={open}
+        onPointerDown={(e) => {
+          drag.current = { x: e.clientX, y: e.clientY, moved: false }
+          e.currentTarget.setPointerCapture(e.pointerId)
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current
+          if (!d || (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6)) return
+          d.moved = true
+          const place = (v: number, size: number) => Math.min(1, Math.max(0, (v - 34) / (size - 68)))
+          setAt([place(e.clientX, innerWidth), place(e.clientY, innerHeight)])
+        }}
+        onPointerUp={() => {
+          if (drag.current?.moved) localStorage.setItem(PLACE, at.map((v) => v.toFixed(3)).join())
+        }}
+        onClick={() => {
+          if (!drag.current?.moved) onToggle(!open)
+          drag.current = undefined
+        }}>
+        <img src="/icon.svg" width={28} height={28} alt="" draggable={false} />
+      </button>
+      <div className="menu" hidden={!open}>{children}</div>
     </div>
   )
 }

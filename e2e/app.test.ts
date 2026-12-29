@@ -15,7 +15,7 @@ async function connect(from: Page, to: Page, name: string) {
   await to.getByRole('button', { name: /^Solo mirar/ }).click()
   await waitVideo(from)
   await from.getByText('Solo estás mirando').waitFor({ state: 'attached' })
-  await from.locator('.stage').hover()
+  await from.getByRole('button', { name: 'Menú de JoyJoy' }).click()
   await from.getByRole('button', { name: 'Salir' }).click()
   await to.getByRole('button', { name: 'Dejar de compartir' }).click()
 }

@@ -5,6 +5,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
+import { TableWindows } from './table.js'
 
 const PLATFORM = process.platform === 'win32' ? 'windows' : 'linux'
 const here = import.meta.dirname
@@ -17,7 +18,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 if (PLATFORM === 'linux') app.commandLine.appendSwitch('enable-features', 'PulseaudioLoopbackForScreenShare')
 
-/** En Linux se prefiere el motor propio (NVENC). Si le faltan librerías en esta distribución, captura Chromium. */
+/** En Linux se prefiere el motor propio. Si le faltan librerías en esta distribución, captura Chromium. */
 const engine = process.env.JOYJOY_ENGINE
   ?? (PLATFORM === 'linux' && spawnSync(bin('joyjoy-host'), ['--check'], { timeout: 5000 }).status === 0 ? 'native' : 'web')
 
@@ -79,7 +80,10 @@ function createWindow() {
       win.hide()
     }
   })
-  win.on('closed', () => { win = undefined })
+  win.on('closed', () => {
+    win = undefined
+    table.stop()
+  })
   if (config.server) void win.loadURL(config.server).catch(() => {})
   else void showSetup()
 }
@@ -101,12 +105,11 @@ app.on('before-quit', () => {
 
 // ---------------------------------------------------------------- programas nativos
 /** Mantiene vivo un programa auxiliar y lo reinicia si se cae. */
-function helper(name, { restart, onStart, onLine, onData }) {
+function helper(file, { restart, onStart, onLine, onData }) {
   let child
   let wanted = null
   let timer
   const start = () => {
-    const file = bin(name)
     if (!existsSync(file)) return console.error(`falta ${file}`)
     child = spawn(file, wanted.args, { env: { ...process.env, ...wanted.env }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
     const me = child
@@ -120,7 +123,7 @@ function helper(name, { restart, onStart, onLine, onData }) {
         for (const line of lines) if (line) onLine?.(line)
       })
     }
-    child.on('error', (e) => console.error(`${name}:`, e.message))
+    child.on('error', (e) => console.error(`${file}:`, e.message))
     child.on('exit', (code) => {
       if (child !== me) return
       child = undefined
@@ -149,11 +152,26 @@ function helper(name, { restart, onStart, onLine, onData }) {
 }
 /** Apps que tus amigos no oyen. Va por la entrada de quien mezcla el sonido, al iniciar y con cada cambio. */
 const sendMuted = (to) => to.write(JSON.stringify({ muted: config.muted.map((a) => a.key) }))
-const native = helper('joyjoy-host', { restart: true, onStart: () => sendMuted(native) })
+/** Un mensaje de los programas nativos que es para la app y no para la interfaz. */
+const parse = (line) => {
+  try {
+    return JSON.parse(line)
+  } catch (e) {
+    console.error('programa nativo:', e.message)
+  }
+}
+const native = helper(bin('joyjoy-host'), {
+  restart: true,
+  onStart: () => sendMuted(native),
+  onLine: (line) => {
+    const m = parse(line)
+    if (m?.t === 'table') table.show(m)
+  },
+})
 // Cuando la pantalla la captura Chromium, el sonido sin las apps silenciadas lo mezcla este programa.
 const mixer = PLATFORM === 'windows' ? 'joyjoy-input' : 'joyjoy-host'
 let odd = Buffer.alloc(0)
-const mix = helper(mixer, {
+const mix = helper(bin(mixer), {
   restart: true,
   onStart: () => {
     odd = Buffer.alloc(0)
@@ -167,21 +185,48 @@ const mix = helper(mixer, {
     if (whole) win?.webContents.send('mix', data.subarray(0, whole))
   },
 })
-const input = helper('joyjoy-input', {
+const input = helper(bin('joyjoy-input'), {
   restart: true,
   onLine: (line) => {
-    try {
-      win?.webContents.send('input', JSON.parse(line))
-    } catch (e) {
-      console.error('joyjoy-input:', e.message)
-    }
+    const m = parse(line)
+    if (m?.t === 'table') table.show(m)
+    else if (m) win?.webContents.send('input', m)
   },
 })
+
+/** Pantalla para cambiar de puesto. Está lista mientras se comparte, para que aparezca al instante sobre el juego. */
+const closeTable = () => {
+  if (native.active) native.write(JSON.stringify({ table: false }))
+  if (input.active) input.write(JSON.stringify({ t: 'table', open: false }))
+}
+const mesa = helper(process.execPath, { restart: false, onLine: (line) => line === 'cerrar' && closeTable() })
+const table = {
+  windows: undefined,
+  start() {
+    if (this.windows || mesa.active) return
+    if (PLATFORM === 'windows') this.windows = new TableWindows(config.server, closeTable)
+    else {
+      const own = app.isPackaged ? [] : [here]
+      const flags = process.argv.filter((a) => a === '--no-sandbox')
+      mesa.start([...own, '--mesa', '--ozone-platform=x11', ...flags], { JOYJOY_MESA: config.server, JOYJOY_MESA_DATA: join(app.getPath('userData'), 'mesa') })
+    }
+  },
+  stop() {
+    this.windows?.destroy()
+    this.windows = undefined
+    mesa.stop()
+  },
+  show(state) {
+    this.windows?.show(state)
+    if (mesa.active) mesa.write(JSON.stringify(state))
+  },
+}
 
 function stopAll() {
   native.stop()
   input.stop()
   mix.stop()
+  table.stop()
 }
 
 // ---------------------------------------------------------------- puente con la interfaz
@@ -251,6 +296,8 @@ listen('input', (message) => {
 })
 listen('sharing', (on) => {
   sharing = !!on
+  if (sharing) table.start()
+  else table.stop()
   if (sharing && blocker === undefined) blocker = powerSaveBlocker.start('prevent-display-sleep')
   if (!sharing && blocker !== undefined) {
     powerSaveBlocker.stop(blocker)

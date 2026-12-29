@@ -1,6 +1,6 @@
 //! Un amigo conectado: valida sus mensajes contra sus permisos y los aplica.
 
-use super::{PadState, Pads, Perms, Rumble, backend::Desk, keymap, parse_pad};
+use super::{PadState, Pads, Perms, Rumble, backend::Desk, keymap, pads::RumbleOut, parse_pad};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -22,13 +22,17 @@ pub type Out = Arc<dyn Fn(String) + Send + Sync>;
 
 pub struct Guest {
     identity: String,
+    name: String,
     perms: Perms,
     shared: Shared,
     /// Canal de vuelta hacia la app del amigo (vibración, número de jugador, avisos).
     out: Out,
     /// Mandos que el amigo tiene enchufados, tenga o no permiso para usarlos ahora.
     plugged: BTreeSet<u8>,
+    /// Lo último que se le informó: número de jugador de cada mando y si tiene la mesa abierta.
     slots: BTreeMap<u8, u8>,
+    table: bool,
+    seen: u64,
     last: HashMap<u8, (u16, Instant, PadState)>,
     keys: HashSet<&'static keymap::Key>,
     buttons: HashSet<u8>,
@@ -38,6 +42,8 @@ pub struct Guest {
 #[serde(tag = "t", rename_all = "lowercase")]
 enum Ctl {
     Pad { i: u8, on: bool },
+    /// Abrir o cerrar la mesa para cambiar de puesto.
+    Table { #[serde(default)] open: Option<bool> },
 }
 
 #[derive(Deserialize)]
@@ -54,14 +60,17 @@ enum Input {
 }
 
 impl Guest {
-    pub fn new(identity: &str, perms: Perms, shared: Shared, out: Out) -> Self {
+    pub fn new(identity: &str, name: &str, perms: Perms, shared: Shared, out: Out) -> Self {
         let mut guest = Guest {
             identity: identity.into(),
+            name: name.into(),
             perms,
             shared,
             out,
             plugged: BTreeSet::new(),
             slots: BTreeMap::new(),
+            table: false,
+            seen: 0,
             last: HashMap::new(),
             keys: HashSet::new(),
             buttons: HashSet::new(),
@@ -93,58 +102,82 @@ impl Guest {
             self.release_desk();
         }
         self.prepare_desk();
-        for i in self.plugged.clone() {
-            if perms.gamepad { self.claim(i) } else { self.unclaim(i, false) }
+        if perms.gamepad != before.gamepad {
+            for i in self.plugged.clone() {
+                if perms.gamepad { self.claim(i) } else { self.unclaim(i, false) }
+            }
         }
+        self.sync();
     }
 
     fn claim(&mut self, i: u8) {
-        if self.slots.contains_key(&i) {
-            return;
-        }
-        match self.shared.pads.lock().unwrap().claim(&self.identity, i) {
-            Ok((number, rumble)) => {
-                let out = self.out.clone();
-                rumble.set(Some(Box::new(move |r: Rumble| {
-                    out(json!({"t": "rumble", "i": i, "s": r.strong, "w": r.weak, "ms": r.ms}).to_string())
-                })));
-                self.slots.insert(i, number);
-                (self.out)(json!({"t": "slot", "i": i, "n": number}).to_string());
-            }
-            Err(e) => (self.out)(json!({"t": "notice", "text": e}).to_string()),
+        let out = self.out.clone();
+        let rumble: RumbleOut = Arc::new(move |r: Rumble| out(json!({"t": "rumble", "i": i, "s": r.strong, "w": r.weak, "ms": r.ms}).to_string()));
+        let result = self.shared.pads.lock().unwrap().claim(&self.identity, i, &self.name, rumble);
+        if let Err(e) = result {
+            (self.out)(json!({"t": "notice", "text": e}).to_string());
         }
     }
 
     fn unclaim(&mut self, i: u8, hold: bool) {
         self.last.remove(&i);
-        if self.slots.remove(&i).is_some() {
-            self.shared.pads.lock().unwrap().release(&self.identity, i, hold);
-            (self.out)(json!({"t": "slot", "i": i, "n": null}).to_string());
+        self.shared.pads.lock().unwrap().release(&self.identity, i, hold);
+    }
+
+    /// Informa los números de jugador y la mesa, si algo cambió. Devuelve `true` si cambiaron los números.
+    fn sync(&mut self) -> bool {
+        let (slots, view) = {
+            let pads = self.shared.pads.lock().unwrap();
+            if pads.version() == self.seen {
+                return false;
+            }
+            self.seen = pads.version();
+            let open = pads.table_open();
+            (pads.seats_of(&self.identity), (open || self.table).then(|| (open, pads.view(&self.identity))))
+        };
+        if let Some((open, view)) = view {
+            if open && !self.table {
+                self.release_desk();
+            }
+            self.table = open;
+            (self.out)(view.to_string());
         }
+        if slots == self.slots {
+            return false;
+        }
+        for i in 0..MAX_PADS_PER_GUEST {
+            if slots.get(&i) != self.slots.get(&i) {
+                (self.out)(json!({"t": "slot", "i": i, "n": slots.get(&i)}).to_string());
+            }
+        }
+        self.slots = slots;
+        true
     }
 
     /// Mensaje de control. Devuelve `true` si cambiaron los números de jugador.
     pub fn on_ctl(&mut self, text: &str) -> bool {
-        let Ok(Ctl::Pad { i, on }) = serde_json::from_str(text) else { return false };
-        if i >= MAX_PADS_PER_GUEST {
-            return false;
-        }
-        let before = self.slots();
-        if on {
-            self.plugged.insert(i);
-            if self.perms.gamepad {
-                self.claim(i);
+        match serde_json::from_str(text) {
+            Ok(Ctl::Pad { i, on }) if i < MAX_PADS_PER_GUEST => {
+                if on {
+                    self.plugged.insert(i);
+                    if self.perms.gamepad {
+                        self.claim(i);
+                    }
+                } else {
+                    self.plugged.remove(&i);
+                    self.unclaim(i, true);
+                }
             }
-        } else {
-            self.plugged.remove(&i);
-            self.unclaim(i, true);
+            // Solo quien juega con mando puede pedir el cambio.
+            Ok(Ctl::Table { open }) if !self.slots.is_empty() => self.shared.pads.lock().unwrap().set_table(&self.name, open),
+            _ => {}
         }
-        before != self.slots()
+        self.sync()
     }
 
     pub fn on_pad(&mut self, packet: &[u8]) {
         let Some((i, seq, state)) = parse_pad(packet) else { return };
-        if !self.perms.gamepad || !self.slots.contains_key(&i) {
+        if !self.perms.gamepad || !self.plugged.contains(&i) {
             return;
         }
         if let Some((last, _, _)) = self.last.get(&i) {
@@ -159,6 +192,10 @@ impl Guest {
 
     pub fn on_input(&mut self, text: &str) {
         let Ok(msg) = serde_json::from_str::<Input>(text) else { return };
+        // Con la mesa abierta nada llega al juego, salvo soltar lo que ya estaba presionado.
+        if self.table && !matches!(msg, Input::Release | Input::Key { d: false, .. } | Input::Button { d: false, .. }) {
+            return;
+        }
         let mut desk = self.shared.desk.lock().unwrap();
         let Some(desk) = desk.as_mut() else { return };
         match msg {
@@ -188,23 +225,25 @@ impl Guest {
         }
     }
 
-    /// Llamar un par de veces por segundo: suelta los botones de quien dejó de responder.
-    pub fn tick(&mut self) {
+    /// Llamar varias decenas de veces por segundo: suelta los botones de quien dejó de responder e informa los cambios.
+    /// Devuelve `true` si cambiaron los números de jugador.
+    pub fn tick(&mut self) -> bool {
         for (i, (_, at, state)) in &mut self.last {
             if *state != PadState::default() && at.elapsed() > SILENCE {
                 *state = PadState::default();
                 self.shared.pads.lock().unwrap().apply(&self.identity, *i, *state);
             }
         }
+        self.sync()
     }
 
     /// Fin de la sesión. Con `forget` no se guarda el puesto.
     pub fn close(&mut self, forget: bool) {
         self.release_desk();
-        for i in std::mem::take(&mut self.slots).into_keys() {
+        for i in std::mem::take(&mut self.plugged) {
             self.shared.pads.lock().unwrap().release(&self.identity, i, !forget);
         }
-        self.plugged.clear();
+        self.slots.clear();
         self.last.clear();
     }
 }

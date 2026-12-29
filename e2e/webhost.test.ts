@@ -107,6 +107,7 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
   assert.deepEqual(last.perms, { audio: true, gamepad: true, keyboard: false, mouse: true })
 
   // Es de confianza: al volver entra sin que Ana tenga que aceptar.
+  await beto.getByRole('button', { name: 'Menú de JoyJoy' }).click()
   await beto.getByRole('button', { name: 'Salir' }).click()
   await beto.getByRole('button', { name: 'Conectar', exact: true }).click()
   await waitVideo(beto)

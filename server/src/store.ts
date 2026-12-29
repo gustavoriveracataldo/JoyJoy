@@ -4,7 +4,7 @@ import { checkPassword, hashPassword, hashToken, newId, newToken } from './secur
 import { type Access, cleanPerms, cleanSettings, type HostSettings } from './types.ts'
 
 export interface User { id: string; username: string; name: string }
-export interface HostRow { id: string; userId: string; name: string; settings: HostSettings }
+export interface HostRow { id: string; userId: string; name: string; settings: HostSettings; owner?: string }
 
 const SESSION_DAYS = 30
 const INVITE_HOURS = 24
@@ -112,9 +112,12 @@ export class Store {
     await this.db.query('insert into hosts (id, user_id, name, token_hash) values ($1, $2, $3, $4)', [id, userId, name, hashToken(token)])
     return { id, token }
   }
+  /** El PC que se conecta, con el nombre de su dueño. */
   async hostByToken(token: string): Promise<HostRow | null> {
-    const [row] = await this.db.query<never>('select * from hosts where token_hash = $1', [hashToken(token)])
-    return row ? toHost(row) : null
+    const [row] = await this.db.query<Parameters<typeof toHost>[0] & { owner: string }>(
+      'select h.*, u.display_name as owner from hosts h join users u on u.id = h.user_id where h.token_hash = $1', [hashToken(token)],
+    )
+    return row ? { ...toHost(row), owner: row.owner } : null
   }
   async host(id: string): Promise<HostRow | null> {
     const [row] = await this.db.query<never>('select * from hosts where id = $1', [id])

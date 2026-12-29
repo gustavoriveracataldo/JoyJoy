@@ -5,8 +5,9 @@
 //! - `ctl`: enchufar mandos, vibración, avisos y estadísticas de red.
 
 use super::abr::{Abr, Report};
+use super::codec::Codec;
 use super::stream::{Stream, Viewer};
-use crate::input::{Guest, Perms, Shared};
+use crate::input::{Guest, Perms, Shared, TICK};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tokio::task::JoinHandle;
 use webrtc::api::APIBuilder;
 use webrtc::api::interceptor_registry::{configure_nack, configure_rtcp_reports};
-use webrtc::api::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS, MediaEngine};
+use webrtc::api::media_engine::{MIME_TYPE_OPUS, MediaEngine};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
@@ -59,6 +60,13 @@ pub struct IceServer {
     credential: String,
 }
 
+/// Quién se conecta y qué puede hacer.
+pub struct Who {
+    pub identity: String,
+    pub name: String,
+    pub perms: Perms,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "t", rename = "stats")]
 struct Stats {
@@ -67,6 +75,7 @@ struct Stats {
 }
 
 pub struct Peer {
+    pub codec: Codec,
     pc: Arc<RTCPeerConnection>,
     guest: Arc<Mutex<Guest>>,
     audio_on: Arc<AtomicBool>,
@@ -78,15 +87,6 @@ pub struct Peer {
     answered: bool,
 }
 
-fn video_codec() -> RTCRtpCodecCapability {
-    RTCRtpCodecCapability {
-        mime_type: MIME_TYPE_H264.into(),
-        clock_rate: 90_000,
-        // Perfil que aceptan todos los navegadores.
-        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".into(),
-        ..Default::default()
-    }
-}
 fn audio_codec() -> RTCRtpCodecCapability {
     RTCRtpCodecCapability {
         mime_type: MIME_TYPE_OPUS.into(),
@@ -97,9 +97,9 @@ fn audio_codec() -> RTCRtpCodecCapability {
     }
 }
 
-async fn connection(ice: Vec<IceServer>) -> Result<Arc<RTCPeerConnection>> {
+async fn connection(ice: Vec<IceServer>, video: Codec) -> Result<Arc<RTCPeerConnection>> {
     let mut media = MediaEngine::default();
-    for (capability, payload_type, kind) in [(video_codec(), 102, RTPCodecType::Video), (audio_codec(), 111, RTPCodecType::Audio)] {
+    for (capability, payload_type, kind) in [(video.capability(), video.payload_type(), RTPCodecType::Video), (audio_codec(), 111, RTPCodecType::Audio)] {
         media.register_codec(RTCRtpCodecParameters { capability, payload_type, ..Default::default() }, kind)?;
     }
     let playout = RTCRtpHeaderExtensionCapability { uri: HeaderExtension::PlayoutDelay(PlayoutDelayExtension::new(0, 0)).uri().into_owned() };
@@ -116,17 +116,18 @@ async fn connection(ice: Vec<IceServer>) -> Result<Arc<RTCPeerConnection>> {
 impl Peer {
     pub async fn open(
         id: String,
-        identity: &str,
-        perms: Perms,
+        who: Who,
         ice: Vec<IceServer>,
+        codec: Codec,
         stream: Arc<Stream>,
         max_kbps: u32,
         shared: Shared,
         events: Events,
     ) -> Result<Self> {
-        let pc = connection(ice).await?;
+        let Who { identity, name, perms } = who;
+        let pc = connection(ice, codec).await?;
         // En grupos distintos a propósito: así el navegador no retrasa el video para sincronizarlo con el audio.
-        let video = Arc::new(TrackLocalStaticRTP::new(video_codec(), "video".into(), "joyjoy-video".into()));
+        let video = Arc::new(TrackLocalStaticRTP::new(codec.capability(), "video".into(), "joyjoy-video".into()));
         let audio = Arc::new(TrackLocalStaticSample::new(audio_codec(), "audio".into(), "joyjoy-audio".into()));
         let video_sender = pc.add_track(video.clone() as Arc<dyn TrackLocal + Send + Sync>).await?;
         let audio_sender = pc.add_track(audio.clone() as Arc<dyn TrackLocal + Send + Sync>).await?;
@@ -138,7 +139,7 @@ impl Peer {
         let ctl = pc.create_data_channel("ctl", reliable()).await?;
 
         let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
-        let guest = Arc::new(Mutex::new(Guest::new(identity, perms, shared, Arc::new(move |m| drop(out_tx.send(m))))));
+        let guest = Arc::new(Mutex::new(Guest::new(&identity, &name, perms, shared, Arc::new(move |m| drop(out_tx.send(m))))));
         let abr = Arc::new(Mutex::new(Abr::new(max_kbps, Instant::now())));
         let connected = Arc::new(AtomicBool::new(false));
         let audio_on = Arc::new(AtomicBool::new(perms.audio));
@@ -200,7 +201,7 @@ impl Peer {
 
         let tasks = vec![
             tokio::spawn(send_ctl(ctl, out_rx)),
-            tokio::spawn(send_media(connected.clone(), stream, video, audio, video_sender, audio_on.clone())),
+            tokio::spawn(send_media(connected.clone(), stream, codec, video, audio, video_sender, audio_on.clone())),
             // Hay que leer el RTCP del audio aunque no se use, o su cola se llena.
             tokio::spawn(async move { while audio_sender.read_rtcp().await.is_ok() {} }),
             tokio::spawn({
@@ -208,8 +209,10 @@ impl Peer {
                 async move {
                     let start = Instant::now();
                     loop {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        guest.lock().unwrap().tick();
+                        tokio::time::sleep(TICK).await;
+                        if guest.lock().unwrap().tick() {
+                            let _ = events.send(Event::Slots(id.clone()));
+                        }
                         if !connected.load(Ordering::Relaxed) && start.elapsed() > CONNECT_TIMEOUT {
                             let _ = events.send(Event::Closed(id));
                             return;
@@ -219,7 +222,7 @@ impl Peer {
             }),
         ];
 
-        Ok(Peer { pc, guest, audio_on, abr, connected, tasks, early: vec![], answered: false })
+        Ok(Peer { codec, pc, guest, audio_on, abr, connected, tasks, early: vec![], answered: false })
     }
 
     pub async fn offer(&self) -> Result<Value> {
@@ -296,6 +299,7 @@ async fn send_ctl(channel: Arc<RTCDataChannel>, mut rx: mpsc::UnboundedReceiver<
 async fn send_media(
     connected: Arc<AtomicBool>,
     stream: Arc<Stream>,
+    codec: Codec,
     video: Arc<TrackLocalStaticRTP>,
     audio: Arc<TrackLocalStaticSample>,
     video_sender: Arc<RTCRtpSender>,
@@ -304,7 +308,7 @@ async fn send_media(
     while !connected.load(Ordering::Relaxed) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let mut viewer: Viewer = stream.watch();
+    let mut viewer: Viewer = stream.watch(codec);
     drop(stream);
     let delay = [HeaderExtension::PlayoutDelay(PlayoutDelayExtension::new(0, 0))];
     let mut sequence = 0u16;

@@ -1,7 +1,9 @@
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Access, FriendView, HostView, PeerView, Perms, StateView } from '../../../server/src/types.ts'
+import { type Access, cleanCombo, COMBO_BUTTONS, type FriendView, type HostView, type PeerView, type Perms, type StateView } from '../../../server/src/types.ts'
 import { api, socket, useServer } from '../lib/api.ts'
 import { type Audio, type AudioApp, desktop } from '../lib/desktop.ts'
+import { readPad } from '../lib/pads.ts'
+import { comboNames } from '../lib/table.ts'
 import { thisPc } from '../lib/thispc.ts'
 import { go } from './App.tsx'
 import { Dialog, ErrorText, Logo, PERMISSIONS, PermToggles, PLATFORM_NAMES, samePerms, Seat, useAction } from './parts.tsx'
@@ -96,6 +98,9 @@ function HostCard({ host, here, friends }: { host: HostView; here: boolean; frie
           )}
           {on && !here && <button className="primary" onClick={() => go(`/play/${host.id}`)}>Conectarme</button>}
           {on && <InviteButton host={host} />}
+          {on && host.seats.length + inside.flatMap((p) => p.slots).length > 0 && (
+            <button title={`También con ${comboNames(host.settings.combo).join(' + ')} en cualquier mando`} onClick={() => command({ t: 'table' })}>Cambiar puestos</button>
+          )}
         </div>
       )}
       <ErrorText>{host.error && `No se pudo compartir: ${host.error}.`}</ErrorText>
@@ -105,7 +110,11 @@ function HostCard({ host, here, friends }: { host: HostView; here: boolean; frie
 
       {on && (
         <ul className="couch" aria-label="Quién está jugando">
-          <li><Seat n={1} /><span>{here ? 'Tú' : 'Quien está en el PC'}</span></li>
+          <li>
+            {(host.seats.length ? host.seats : inside.some((p) => p.slots.includes(1)) ? [] : [1]).map((n) => <Seat key={n} n={n} />)}
+            <span>{here ? 'Tú' : 'Quien está en el PC'}</span>
+            {here && host.seats.length > 0 && <small className="muted">Tu mando entra al juego por JoyJoy: abre el juego después de compartir.</small>}
+          </li>
           {inside.map((p) => <Player key={p.id} peer={p} command={command} />)}
           {!inside.length && <li className="muted">Aún no hay nadie más. Cuando alguien entre, aquí eliges qué puede usar y puedes sacarlo.</li>}
         </ul>
@@ -223,17 +232,62 @@ function SoundPicker({ muted, onChange }: { muted: AudioApp[]; onChange: (apps: 
   )
 }
 
+const COMBO = Object.entries(COMBO_BUTTONS) as [string, number][]
+
+/** La combinación que abre la pantalla de puestos: se presiona en un mando o se marca a mano. */
+function ComboPicker({ combo, onChange }: { combo: number; onChange: (combo: number) => void }) {
+  const change = useRef(onChange)
+  change.current = onChange
+  useEffect(() => {
+    let held = 0
+    let frame = 0
+    const look = () => {
+      let now = 0
+      for (const pad of navigator.getGamepads()) {
+        if (!pad?.connected) continue
+        const s = readPad(pad)
+        now |= s.buttons | (s.lt > 100 ? COMBO_BUTTONS.LT : 0) | (s.rt > 100 ? COMBO_BUTTONS.RT : 0)
+      }
+      held |= now
+      if (cleanCombo(held)) change.current(held)
+      if (!now) held = 0
+      frame = requestAnimationFrame(look)
+    }
+    look()
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  return (
+    <>
+      <p className="muted">Mantenerla medio segundo en cualquier mando tapa el juego y deja que cada uno elija su puesto. Presiónala ahora en tu mando o márcala aquí.</p>
+      <div className="combo" role="group" aria-label="Combinación de botones">
+        {COMBO.map(([name, bit]) => <button key={name} type="button" aria-pressed={!!(combo & bit)} onClick={() => onChange(combo ^ bit)}>{name}</button>)}
+      </div>
+      {!cleanCombo(combo) && <p className="warn">Elige al menos dos botones, para que no se abra jugando.</p>}
+    </>
+  )
+}
+
+const FORMATS = [
+  { codec: 'h264', name: 'H.264', hint: 'el que reciben todos' },
+  { codec: 'h265', name: 'H.265', hint: 'más nítido a la misma velocidad' },
+  { codec: 'av1', name: 'AV1', hint: 'el más nítido' },
+] as const
+
 function HostSettings({ host, here, onClose }: { host: HostView; here: boolean; onClose: () => void }) {
   const [run, error, busy] = useAction()
   const s = host.settings
   const [muted, setMuted] = useState(thisPc.muted)
+  const [combo, setCombo] = useState(s.combo)
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const f = new FormData(e.currentTarget)
     void run(async () => {
       if (here) await thisPc.setMuted(muted)
       await api('PATCH', `hosts/${host.id}`, {
-        name: f.get('name'), settings: { fps: Number(f.get('fps')), maxHeight: Number(f.get('maxHeight')), maxKbps: Number(f.get('mbps')) * 1000 },
+        name: f.get('name'), settings: {
+          fps: Number(f.get('fps')), maxHeight: Number(f.get('maxHeight')), maxKbps: Number(f.get('mbps')) * 1000, codec: f.get('codec'),
+          combo, ownPad: host.platform === 'linux' ? f.has('ownPad') : s.ownPad,
+        },
       })
     }).then((ok) => ok && onClose())
   }
@@ -251,10 +305,26 @@ function HostSettings({ host, here, onClose }: { host: HostView; here: boolean; 
         </select></label>
         <label>Velocidad máxima (Mbps)<input name="mbps" type="number" min={2} max={80} step={1} defaultValue={Math.round(s.maxKbps / 1000)} required />
           <small>Por cada persona conectada. Si la red no da abasto, baja sola.</small></label>
+        <label>Formato de video<select name="codec" defaultValue={s.codec}>
+          {FORMATS.map(({ codec, name, hint }) => {
+            const able = codec === 'h264' || !host.codecs.length || host.codecs.includes(codec)
+            return <option key={codec} value={codec} disabled={!able && codec !== s.codec}>{name}: {able ? hint : 'tu tarjeta de video no lo codifica'}</option>
+          })}
+        </select><small>A quien no pueda recibirlo le llega en H.264. Rige para quien entre después de guardar.</small></label>
+        <fieldset className="swap">
+          <legend>Cambiar de puesto</legend>
+          <ComboPicker combo={combo} onChange={setCombo} />
+          {host.platform === 'linux' && (
+            <label className="check"><input type="checkbox" name="ownPad" defaultChecked={s.ownPad} />Mi mando también cambia de puesto</label>
+          )}
+          <small className="muted">{host.platform === 'linux'
+            ? 'Mientras compartes, tu mando entra al juego a través de uno virtual, así que comparte antes de abrir el juego. Si un juego te toma como jugador 2, apaga esta opción.'
+            : 'En Windows se cambian de puesto tus amigos entre ellos; tu propio mando se queda en el 1.'}</small>
+        </fieldset>
         {here && desktop?.audio && <SoundPicker muted={muted} onChange={setMuted} />}
         <ErrorText>{error}</ErrorText>
         <div className="row spread">
-          <button className="primary" disabled={busy}>Guardar</button>
+          <button className="primary" disabled={busy || !cleanCombo(combo)}>Guardar</button>
           <button type="button" className="quiet" disabled={busy} onClick={() => confirm(`¿Quitar «${host.name}» de tu cuenta? Se desconectará a quien esté jugando.`) && void remove()}>Quitar este PC</button>
         </div>
       </form>

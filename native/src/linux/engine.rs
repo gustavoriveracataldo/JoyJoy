@@ -1,16 +1,19 @@
 //! Bucle principal: habla con el servidor y administra la captura y las conexiones.
 
 use super::capture::{Source, Test, ask_screen};
+use super::codec::Codec;
+use super::encoder::Encoder;
 use super::pair::Saved;
-use super::peer::{Event, IceServer, Peer};
+use super::peer::{Event, IceServer, Peer, Who};
 use super::stream::{Settings, Stream};
 use crate::audio::Muted;
-use crate::input::{Perms, Shared};
+use crate::input::{Local, Perms, Shared, TICK, Watch};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -22,23 +25,36 @@ pub struct Options {
     pub token: String,
     pub test: Option<Test>,
     pub muted: Muted,
+    /// La app nos maneja: por la salida estándar se le dice qué mostrar en la pantalla de puestos.
+    pub managed: bool,
+}
+
+/// Lo que pide la app de este PC.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum FromApp {
+    Muted { muted: Vec<String> },
+    Table { table: bool },
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all_fields = "camelCase")]
 enum FromServer {
     #[serde(rename = "welcome")]
-    Welcome { name: String, settings: Settings },
+    Welcome { name: String, #[serde(default)] owner: String, settings: Settings },
     #[serde(rename = "settings")]
     Settings { settings: Settings },
     #[serde(rename = "share.start")]
     ShareStart { #[serde(default)] pick: bool },
     #[serde(rename = "share.stop")]
     ShareStop,
+    /// Abrir o cerrar la pantalla de puestos.
+    #[serde(rename = "table")]
+    Table { #[serde(default)] open: Option<bool> },
     #[serde(rename = "peer.request")]
     PeerRequest { peer_id: String, name: String, perms: Perms },
     #[serde(rename = "peer.accept")]
-    PeerAccept { peer_id: String, name: String, identity: String, perms: Perms, ice_servers: Vec<IceServer> },
+    PeerAccept { peer_id: String, name: String, identity: String, perms: Perms, ice_servers: Vec<IceServer>, #[serde(default)] codecs: Vec<String> },
     #[serde(rename = "peer.perms")]
     PeerPerms { peer_id: String, perms: Perms },
     #[serde(rename = "peer.close")]
@@ -51,6 +67,11 @@ enum FromServer {
 enum Internal {
     Screen(Result<(Source, Option<String>)>),
     Info(String),
+    /// Formatos que este equipo sabe codificar.
+    Codecs(Vec<Codec>),
+    CodecLost(Codec),
+    /// Números de jugador de los mandos de este PC.
+    Seats(Vec<u8>),
     CaptureFailed(String),
     Decision(String, bool),
 }
@@ -64,13 +85,16 @@ struct Engine {
     peers: HashMap<String, Peer>,
     prompts: HashMap<String, JoinHandle<()>>,
     shared: Shared,
+    local: Option<Local>,
+    codecs: Vec<Codec>,
+    seats: Vec<u8>,
     events: mpsc::UnboundedSender<Event>,
     internal: mpsc::UnboundedSender<Internal>,
     out: Vec<Value>,
 }
 
 /// Se ejecuta hasta que se cancela, reconectando cuando haga falta.
-pub async fn run(options: Options) -> Result<()> {
+pub async fn run(options: Options, mut app: mpsc::UnboundedReceiver<FromApp>) -> Result<()> {
     let (events, mut events_rx) = mpsc::unbounded_channel();
     let (internal, mut internal_rx) = mpsc::unbounded_channel();
     let mut engine = Engine {
@@ -82,15 +106,49 @@ pub async fn run(options: Options) -> Result<()> {
         peers: HashMap::new(),
         prompts: HashMap::new(),
         shared: Shared::default(),
+        local: None,
+        codecs: vec![Codec::H264],
+        seats: vec![],
         events,
         internal,
         out: vec![],
     };
+    // La mesa sigue funcionando aunque se corte la conexión con el servidor.
+    tokio::spawn({
+        let (shared, muted, managed, internal) = (engine.shared.clone(), engine.options.muted.clone(), engine.options.managed, engine.internal.clone());
+        async move {
+            let mut watch = Watch::default();
+            let mut tick = tokio::time::interval(TICK);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let (table, seats) = watch.look(&shared);
+                        if let Some(table) = table.filter(|_| managed) {
+                            let mut out = std::io::stdout().lock();
+                            let _ = writeln!(out, "{table}").and_then(|_| out.flush());
+                        }
+                        if let Some(seats) = seats {
+                            let _ = internal.send(Internal::Seats(seats));
+                        }
+                    }
+                    Some(msg) = app.recv() => match msg {
+                        FromApp::Muted { muted: apps } => muted.set(apps),
+                        FromApp::Table { table } => shared.pads.lock().unwrap().set_table("", Some(table)),
+                    },
+                }
+            }
+        }
+    });
+    tokio::task::spawn_blocking({
+        let internal = engine.internal.clone();
+        move || internal.send(Internal::Codecs(Codec::ALL.into_iter().filter(|c| *c == Codec::H264 || Encoder::works(*c)).collect()))
+    });
     let mut wait = Duration::from_secs(1);
     loop {
         let started = Instant::now();
         let result = engine.session(&mut events_rx, &mut internal_rx).await;
-        engine.close_all().await;
+        engine.close_all(false).await;
         match result {
             Err(e) if e.downcast_ref::<Unlinked>().is_some() => return Err(e),
             Err(e) => tracing::warn!("sin conexión con el servidor: {e:#}"),
@@ -126,6 +184,8 @@ impl Engine {
         };
         self.out.push(json!({ "t": "hello", "platform": "linux", "padProblem": crate::input::pad_problem() }));
         self.announce();
+        self.announce_seats();
+        self.announce_codecs();
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         let mut heard = Instant::now();
         loop {
@@ -153,7 +213,6 @@ impl Engine {
                     if heard.elapsed() > Duration::from_secs(50) {
                         bail!("el servidor dejó de responder");
                     }
-                    self.shared.pads.lock().unwrap().purge(Instant::now());
                     // Hay un solo codificador para todos: manda la conexión más lenta.
                     if let (Some(stream), Some(kbps)) = (&self.stream, self.peers.values().filter_map(Peer::kbps).min()) {
                         stream.set_kbps(kbps);
@@ -167,6 +226,12 @@ impl Engine {
         let state = if self.stream.is_some() { "on" } else if self.asking.is_some() { "starting" } else { "off" };
         self.out.push(json!({ "t": "share", "state": state, "video": self.video }));
     }
+    fn announce_codecs(&mut self) {
+        self.out.push(json!({ "t": "codecs", "codecs": self.codecs }));
+    }
+    fn announce_seats(&mut self) {
+        self.out.push(json!({ "t": "seats", "seats": self.seats }));
+    }
     fn share_failed(&mut self, error: String) {
         tracing::error!("no se pudo compartir: {error}");
         self.out.push(json!({ "t": "share", "state": "off", "error": error }));
@@ -174,7 +239,8 @@ impl Engine {
 
     async fn on_server(&mut self, msg: FromServer) {
         match msg {
-            FromServer::Welcome { name, settings } => {
+            FromServer::Welcome { name, owner, settings } => {
+                self.shared.pads.lock().unwrap().set_host(owner);
                 tracing::info!("conectado como «{name}»");
                 self.configure(settings);
             }
@@ -184,11 +250,11 @@ impl Engine {
                 if let Some(task) = self.asking.take() {
                     task.abort();
                 }
-                self.close_all().await;
-                self.stream = None;
-                self.video = None;
+                self.close_all(true).await;
+                self.stop_stream();
                 self.announce();
             }
+            FromServer::Table { open } => self.shared.pads.lock().unwrap().set_table("", open),
             FromServer::PeerRequest { peer_id, name, perms } => {
                 let (tx, id) = (self.internal.clone(), peer_id.clone());
                 let prompt = tokio::spawn(async move {
@@ -198,10 +264,15 @@ impl Engine {
                 });
                 self.prompts.insert(peer_id, prompt);
             }
-            FromServer::PeerAccept { peer_id, name, identity, perms, ice_servers } => {
+            FromServer::PeerAccept { peer_id, name, identity, perms, ice_servers, codecs } => {
                 self.dismiss(&peer_id);
                 tracing::info!("{name} entra ({peer_id})");
-                if let Err(e) = self.peer_open(&peer_id, &identity, perms, ice_servers).await {
+                // Se pidió otro formato, pero solo sirve si ambos lados lo manejan.
+                let wanted = self.settings.codec;
+                let able = self.codecs.contains(&wanted) && codecs.iter().any(|c| json!(wanted) == json!(c));
+                let codec = if able { wanted } else { Codec::H264 };
+                let who = Who { identity, name: name.clone(), perms };
+                if let Err(e) = self.peer_open(&peer_id, who, codec, ice_servers).await {
                     tracing::error!("no se pudo conectar con {name}: {e:#}");
                     self.out.push(json!({ "t": "peer.state", "peerId": peer_id, "state": "closed" }));
                 }
@@ -230,10 +301,26 @@ impl Engine {
 
     fn configure(&mut self, settings: Settings) {
         self.settings = settings;
+        self.shared.pads.lock().unwrap().set_combo(settings.combo);
+        self.update_local();
         self.peers.values().for_each(|p| p.set_max_kbps(settings.max_kbps));
         if let Some(stream) = &self.stream {
             stream.configure(settings);
         }
+    }
+
+    /// Los mandos de este PC pasan por la mesa solo mientras se comparte.
+    fn update_local(&mut self) {
+        match self.stream.is_some() && self.settings.own_pad {
+            true if self.local.is_none() => self.local = Some(Local::start(self.shared.clone())),
+            false => self.local = None,
+            _ => {}
+        }
+    }
+    fn stop_stream(&mut self) {
+        self.stream = None;
+        self.video = None;
+        self.update_local();
     }
 
     /// Con `pick` se olvida la pantalla elegida antes y el escritorio vuelve a preguntar.
@@ -269,18 +356,20 @@ impl Engine {
                             tracing::warn!("no se guardó la elección de pantalla: {e:#}");
                         }
                     }
-                    let (info, failed) = (self.internal.clone(), self.internal.clone());
+                    let (info, lost, failed) = (self.internal.clone(), self.internal.clone(), self.internal.clone());
                     Stream::start(
                         source,
                         self.settings,
                         self.options.muted.clone(),
                         move |v| drop(info.send(Internal::Info(v))),
+                        move |c| drop(lost.send(Internal::CodecLost(c))),
                         move |e| drop(failed.send(Internal::CaptureFailed(e))),
                     )
                 });
                 match started {
                     Ok(stream) => {
                         self.stream = Some(Arc::new(stream));
+                        self.update_local();
                         self.announce();
                     }
                     Err(e) => self.share_failed(format!("{e:#}")),
@@ -292,11 +381,28 @@ impl Engine {
                 self.announce();
             }
             Internal::CaptureFailed(error) => {
-                if self.stream.take().is_some() {
-                    self.close_all().await;
-                    self.video = None;
+                if self.stream.is_some() {
+                    self.close_all(false).await;
+                    self.stop_stream();
                     self.share_failed(error);
                 }
+            }
+            Internal::Codecs(codecs) => {
+                self.codecs = codecs;
+                self.announce_codecs();
+            }
+            Internal::CodecLost(codec) => {
+                self.codecs.retain(|c| *c != codec);
+                self.announce_codecs();
+                // Su app vuelve a entrar sola, y esa vez recibe H.264.
+                let affected: Vec<String> = self.peers.iter().filter(|(_, p)| p.codec == codec).map(|(id, _)| id.clone()).collect();
+                for id in affected {
+                    let _ = self.events.send(Event::Closed(id));
+                }
+            }
+            Internal::Seats(seats) => {
+                self.seats = seats;
+                self.announce_seats();
             }
             Internal::Decision(peer_id, accept) => {
                 self.prompts.remove(&peer_id);
@@ -305,10 +411,10 @@ impl Engine {
         }
     }
 
-    async fn peer_open(&mut self, id: &str, identity: &str, perms: Perms, ice: Vec<IceServer>) -> Result<()> {
+    async fn peer_open(&mut self, id: &str, who: Who, codec: Codec, ice: Vec<IceServer>) -> Result<()> {
         let stream = self.stream.clone().ok_or_else(|| anyhow!("no se está compartiendo"))?;
         let peer =
-            Peer::open(id.into(), identity, perms, ice, stream, self.settings.max_kbps, self.shared.clone(), self.events.clone()).await?;
+            Peer::open(id.into(), who, ice, codec, stream, self.settings.max_kbps, self.shared.clone(), self.events.clone()).await?;
         let offer = peer.offer().await?;
         self.out.push(json!({ "t": "signal", "peerId": id, "data": offer }));
         self.peers.insert(id.into(), peer);
@@ -342,10 +448,11 @@ impl Engine {
             prompt.abort();
         }
     }
-    async fn close_all(&mut self) {
+    /// Con `forget` no se guardan los puestos: los mandos virtuales desaparecen al instante.
+    async fn close_all(&mut self, forget: bool) {
         self.prompts.drain().for_each(|(_, p)| p.abort());
         for (_, peer) in self.peers.drain() {
-            peer.close(false).await;
+            peer.close(forget).await;
         }
         self.out.clear();
     }

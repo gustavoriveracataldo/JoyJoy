@@ -50,7 +50,7 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
   const pad = new Watch(lab, 'JoyJoy X-Box 360 pad 2')
   await carlos.evaluate(() => (window as any).__plug(0))
   await pad.see('ready 045e:028e')
-  await carlos.locator('.bar .seat', { hasText: 'P2' }).waitFor({ state: 'attached' })
+  await carlos.locator('.menu .seat', { hasText: 'P2' }).waitFor({ state: 'attached' })
   await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor()
   if (process.env.SHOTS) {
     await gus.screenshot({ path: join(process.env.SHOTS, 'jugando.png') })

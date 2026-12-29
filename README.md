@@ -58,11 +58,32 @@ Al subir una etiqueta `v*`, el flujo **Instaladores** de GitHub Actions compila 
 | Silenciar apps para tus amigos | Sí, con el motor propio | Sí, desde Windows 10 versión 2004 |
 | Recibir teclado y mouse | Sí | Sí |
 | Recibir mandos | Sí | Sí, con [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) |
-| Codificación por hardware | NVIDIA (NVENC) | La que ofrezca Chromium |
+| Cambiar de puesto con un amigo | Sí, con mandos de Xbox y compatibles | Solo tus amigos entre ellos |
+| Codificación por hardware | NVIDIA (NVENC), AMD e Intel (VAAPI o Vulkan) | La que ofrezca Chromium |
 
 Quien solo quiere jugar también puede entrar desde el navegador con un enlace, sin instalar nada.
 
 En Linux, el motor con NVENC necesita librerías compatibles con Fedora 45 o Bazzite 45. En otras distribuciones la app usa la captura de Chromium.
+
+## Cambiar de puesto
+
+Es como pasarse los controles en persona. Alguien mantiene medio segundo la combinación en su mando (**LB + RB + Select** si no la cambias) y una pantalla tapa el juego en todos los PC. Cada mando mueve su ficha entre P1, P2 y los demás puestos, y confirma con **A**. Al confirmar todos, cada uno controla su nuevo puesto. El juego no nota nada: ningún mando se desconecta.
+
+La combinación se elige en **Ajustes**, presionándola en un mando o marcando los botones. También se abre con **Cambiar puestos**, en tu PC o en el menú de quien está conectado.
+
+En Linux tu propio mando también participa. Para eso, mientras compartes entra al juego a través de un mando virtual:
+
+- Comparte **antes** de abrir el juego.
+- El mando original queda visible, pero quieto. Si un juego asigna los jugadores por orden y te toma como jugador 2, apaga «Mi mando también cambia de puesto».
+- Los mandos de PlayStation, Nintendo y Steam no participan, porque los juegos los leen directamente. Los de tus amigos sirven todos.
+
+## Mientras juegas en el PC de otro
+
+El ícono casi transparente de la esquina abre el menú: volumen, pantalla completa, puestos y salir. Se puede arrastrar a donde no moleste. Si estás controlando el mouse, **Ctrl + Alt + J** lo suelta y abre el menú.
+
+## Formato de video
+
+En **Ajustes** puedes elegir H.265 o AV1, que se ven más nítidos a la misma velocidad. Solo aparecen los que codifica tu tarjeta de video; por ejemplo, las NVIDIA de la serie 30 manejan H.265 pero no AV1. A quien no pueda recibir el formato elegido le llega H.264, y si a alguien no le aparece la imagen, su app se pasa sola a H.264. La app de Linux todavía no recibe H.265.
 
 ## Silenciar apps
 
@@ -83,7 +104,7 @@ En **Ajustes** de tu PC, la sección «Qué apps oyen tus amigos» muestra las a
 
 | Carpeta | Contenido |
 |---|---|
-| `native/` | Rust. `joyjoy-host`: motor de Linux (portal de Wayland, PipeWire, NVENC, WebRTC). `joyjoy-input`: mandos, teclado y mouse, y en Windows el sonido por app |
+| `native/` | Rust. `joyjoy-host`: motor de Linux (portal de Wayland, PipeWire, codificación por hardware, WebRTC). `joyjoy-input`: mandos, teclado y mouse, y en Windows el sonido por app |
 | `server/` | Node + TypeScript. Usa PostgreSQL, o PGlite si no se define `DATABASE_URL` |
 | `web/` | Interfaz en React. `lib/webhost.ts` comparte pantalla en Windows |
 | `app/` | App de escritorio (Electron) |
@@ -94,7 +115,6 @@ En **Ajustes** de tu PC, la sección «Qué apps oyen tus amigos» muestra las a
 
 ## Pendiente
 
-- Probar con mandos, teclado y mouse en un PC con Windows de verdad.
-- H.265 y AV1. Hoy todo va en H.264.
-- NVENC es la única codificación por hardware del motor de Linux; con AMD o Intel codifica el procesador.
+- Probar en equipos de verdad: tarjetas AMD e Intel en Linux, H.265 hacia Windows, y teclado y mouse en Windows.
+- Que en Windows el mando de quien comparte también cambie de puesto. Requiere el driver HidHide.
 - El mouse remoto funciona en modo relativo, como en un juego.

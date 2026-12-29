@@ -9,7 +9,7 @@ default = ["engine"]
 # Motor de transmisión de Linux. Sin él, `joyjoy-input` se puede compilar estático y sirve en cualquier distribución.
 engine = [
     "dep:ashpd", "dep:bytes", "dep:futures-util", "dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:libpulse-binding",
-    "dep:rustls", "dep:reqwest", "dep:tokio-tungstenite", "dep:tracing", "dep:tracing-subscriber", "dep:webrtc",
+    "dep:memchr", "dep:rustls", "dep:reqwest", "dep:tokio-tungstenite", "dep:tracing", "dep:tracing-subscriber", "dep:webrtc",
 ]
 
 [lib]
@@ -26,6 +26,10 @@ required-features = ["engine"]
 name = "joyjoy-input"
 path = "src/bin/input.rs"
 
+[[example]]
+name = "encoders"
+required-features = ["engine"]
+
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -40,6 +44,7 @@ gstreamer = { version = "0.25", optional = true }
 gstreamer-app = { version = "0.25", optional = true }
 gstreamer-video = { version = "0.25", optional = true }
 libpulse-binding = { version = "2.30", optional = true }
+memchr = { version = "2", optional = true }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["json", "rustls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "process"] }
@@ -51,7 +56,7 @@ webrtc = { version = "0.17", optional = true }
 [target.'cfg(windows)'.dependencies]
 vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
 wasapi = "0.28"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 cc = "1"

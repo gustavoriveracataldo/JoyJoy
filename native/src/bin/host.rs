@@ -4,9 +4,10 @@
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     use joyjoy::audio::{self, Muted};
-    use joyjoy::linux::engine::{self, Options, Unlinked};
+    use joyjoy::linux::engine::{self, FromApp, Options, Unlinked};
     use joyjoy::linux::capture::Test;
     use joyjoy::linux::pair::{self, Saved};
+    use std::io::BufRead;
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "joyjoy=info,error".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_ansi(false).with_writer(std::io::stderr).init();
@@ -53,22 +54,27 @@ async fn main() -> anyhow::Result<()> {
     };
     let muted = Muted::default();
     muted.set(mute);
-    let from_app = muted.clone();
+    let (from_app, app) = tokio::sync::mpsc::unbounded_channel();
     let parent_gone = async {
         if !managed {
             return std::future::pending().await;
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            // Por aquí también llega la lista de apps silenciadas cada vez que cambia.
-            from_app.follow(std::io::stdin().lock(), || {});
+            // Por aquí también llega lo que pide la app: apps silenciadas y la pantalla de puestos.
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                match serde_json::from_str::<FromApp>(&line) {
+                    Ok(msg) => drop(from_app.send(msg)),
+                    Err(e) => eprintln!("mensaje inválido: {e}"),
+                }
+            }
             let _ = tx.send(());
         });
         let _ = rx.await;
     };
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let result = tokio::select! {
-        r = engine::run(Options { server, token, test, muted }) => r,
+        r = engine::run(Options { server, token, test, muted, managed }, app) => r,
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
         _ = parent_gone => Ok(()),

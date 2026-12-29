@@ -1,5 +1,6 @@
 //! Envoltorio seguro de `encoder.c`.
 
+use super::codec::Codec;
 use anyhow::{Result, bail};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::ptr::NonNull;
@@ -10,7 +11,7 @@ unsafe extern "C" {
     fn jj_enc_rate(e: *mut c_void, kbps: c_int);
     fn jj_enc_close(e: *mut c_void);
     fn jj_strerror(code: c_int, buf: *mut c_char, len: c_int);
-    fn jj_quiet();
+    fn jj_quiet(quiet: c_int);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub struct Encoder {
     raw: NonNull<c_void>,
     pub name: &'static str,
     pub format: Format,
+    kbps: u32,
 }
 
 // SAFETY: el contexto de libavcodec no está atado a un hilo; solo se usa desde uno a la vez (`&mut self`).
@@ -50,12 +52,13 @@ fn message(code: c_int) -> String {
 }
 
 impl Encoder {
-    /// Prueba NVENC y, si no está disponible, recurre al procesador.
-    pub fn open(format: Format, kbps: u32) -> Result<Self> {
+    /// Prueba los codificadores del formato en orden, salvo los que ya fallaron, y usa el primero que funcione.
+    pub fn open(codec: Codec, format: Format, kbps: u32, failed: &[&str]) -> Result<Self> {
+        // Que falte un codificador es normal: el motivo se informa solo si no queda ninguno.
         // SAFETY: solo cambia el nivel de registro global.
-        unsafe { jj_quiet() };
+        unsafe { jj_quiet(std::env::var_os("JOYJOY_ENCODERS").is_none() as c_int) };
         let mut errors = Vec::new();
-        for name in ["h264_nvenc", "libx264", "libopenh264"] {
+        for name in codec.encoders().into_iter().filter(|n| !failed.contains(n)) {
             let c_name = CString::new(name)?;
             let mut error = 0;
             // SAFETY: argumentos válidos; el puntero devuelto se comprueba antes de usarlo.
@@ -72,19 +75,55 @@ impl Encoder {
                 )
             };
             if let Some(raw) = NonNull::new(raw) {
-                return Ok(Encoder { raw, name, format });
+                // SAFETY: como arriba.
+                unsafe { jj_quiet(0) };
+                return Ok(Encoder { raw, name, format, kbps });
             }
             errors.push(format!("{name}: {}", message(error)));
         }
         bail!("ningún codificador de video funciona ({})", errors.join("; "))
     }
 
-    pub fn set_kbps(&mut self, kbps: u32) {
-        // SAFETY: `raw` es válido mientras viva `self`.
-        unsafe { jj_enc_rate(self.raw.as_ptr(), kbps as c_int) }
+    /// ¿Este equipo puede codificar en este formato? Lo comprueba con una imagen de verdad.
+    pub fn works(codec: Codec) -> bool {
+        let format = Format::new(1280, 720, 0, 60);
+        let black = vec![0; 1280 * 720 * 4];
+        let mut failed = vec![];
+        while let Ok(mut encoder) = Encoder::open(codec, format, 8000, &failed) {
+            if encoder.encode(&black, 1280 * 4, true).is_ok() {
+                tracing::debug!("{} funciona con {}", codec.label(), encoder.name);
+                return true;
+            }
+            failed.push(encoder.name);
+        }
+        false
     }
 
-    /// Codifica una imagen BGRx. Devuelve los datos H.264 y si es un fotograma clave.
+    /// Quién codifica, en palabras.
+    pub fn device(&self) -> &'static str {
+        match self.name.rsplit('_').next() {
+            Some("nvenc") => "NVENC",
+            Some("vaapi") => "VAAPI",
+            Some("vulkan") => "Vulkan",
+            _ => "CPU",
+        }
+    }
+
+    pub fn kbps(&self) -> u32 {
+        self.kbps
+    }
+    /// Cambia la velocidad en marcha. Devuelve `false` si este codificador tiene que abrirse de nuevo para eso.
+    pub fn set_kbps(&mut self, kbps: u32) -> bool {
+        if matches!(self.device(), "VAAPI" | "Vulkan") {
+            return false;
+        }
+        self.kbps = kbps;
+        // SAFETY: `raw` es válido mientras viva `self`.
+        unsafe { jj_enc_rate(self.raw.as_ptr(), kbps as c_int) }
+        true
+    }
+
+    /// Codifica una imagen BGRx. Devuelve los datos comprimidos y si es un fotograma clave.
     pub fn encode(&mut self, data: &[u8], stride: usize, want_key: bool) -> Result<Option<(&[u8], bool)>> {
         if stride < self.format.in_w as usize * 4 || data.len() < stride * self.format.in_h as usize {
             bail!("imagen incompleta");
