@@ -120,7 +120,10 @@ for (const engine of (process.env.ENGINE?.split(',') ?? (WINDOWS ? ['web'] : ['n
     await hears(friend, true, false, 'Discord silenciado')
     // La app del amigo suena en este mismo PC de prueba: JoyJoy no debe capturarse a sí mismo.
     if (!WINDOWS) assert.match(run('pactl', 'list', 'sink-inputs'), /application\.process\.binary = "(electron|joyjoy)"/)
-    assert.doesNotMatch(run(join(BIN, WINDOWS ? 'joyjoy-input.exe' : 'joyjoy-host'), '--audio-apps'), /joyjoy|electron/i)
+    const apps = JSON.parse(run(join(BIN, WINDOWS ? 'joyjoy-input.exe' : 'joyjoy-host'), '--audio-apps')) as { key: string; name: string }[]
+    assert.ok(apps.length >= 2)
+    // Sin mirar las rutas de los iconos: la carpeta de esta prueba también se llama joyjoy.
+    for (const { key, name } of apps) assert.doesNotMatch(`${key} ${name}`, /joyjoy|electron/i)
 
     await setHeard(me, 'Discord', true)
     await hears(friend, true, true, 'Discord de vuelta')
