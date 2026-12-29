@@ -157,16 +157,21 @@ export const tone = (page: Page) =>
     return { hz: (max * ctx.sampleRate) / an.fftSize, db: bins[max]! }
   })
 
-/** Lo que se ve en la pantalla del PC, con todas sus ventanas: la imagen y el color de la esquina inferior izquierda. */
+/** Lo que se ve en la pantalla del PC, con todas sus ventanas: la imagen y el color de sus esquinas, empezando por la inferior izquierda. */
 export async function screenshot(lab: Lab) {
-  const [png, color] = await lab.main(async ({ desktopCapturer }) => {
+  const [png, corners] = await lab.main(async ({ desktopCapturer }) => {
     const [source] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1360, height: 860 } })
     const image = source!.thumbnail
     const { width, height } = image.getSize()
-    const [b, g, r] = image.getBitmap().subarray((width * (height - 3) + 3) * 4)
-    return [image.toPNG().toString('base64'), [r!, g!, b!]] as const
+    const pixels = image.getBitmap()
+    const at = (x: number, y: number) => {
+      const [b, g, r] = pixels.subarray((width * y + x) * 4)
+      return [r!, g!, b!]
+    }
+    const [right, bottom] = [width - 4, height - 4]
+    return [image.toPNG().toString('base64'), [at(3, bottom), at(3, 3), at(right, 3), at(right, bottom)]] as const
   })
-  return { png: Buffer.from(png, 'base64'), color }
+  return { png: Buffer.from(png, 'base64'), corners }
 }
 
 /** Un programa auxiliar con el que se habla por líneas: imprime lo que ve y recibe órdenes. */

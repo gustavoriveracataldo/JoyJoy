@@ -62,20 +62,29 @@ jobs:
         with: { name: windows, path: app/dist/JoyJoy-Windows-*.exe, if-no-files-found: error }
 
   # Va aparte de los instaladores para que corran a la vez: comprimirlos es lo que más tarda.
+  # Los mandos se prueban en Windows 11, como el de los jugadores: Windows Server no trae el driver de Xbox.
   windows-pruebas:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, mandos: false }
+          - { os: windows-11-arm, mandos: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: native, shared-key: windows-pruebas }
+        with: { workspaces: native, shared-key: "pruebas-${{ matrix.os }}" }
       - working-directory: native
         env: *estatico
         run: |
-          cargo build --release --no-default-features --bin joyjoy-input --example tone --example padwatch
-          mkdir -p ../app/bin/win && cp target/release/joyjoy-input.exe ../app/bin/win/
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --release --no-default-features --bin joyjoy-input --example tone --example padwatch --target x86_64-pc-windows-msvc
+          mkdir -p ../app/bin/win && cp target/x86_64-pc-windows-msvc/release/joyjoy-input.exe ../app/bin/win/
       - working-directory: app
         # El Electron suelto hace de navegador de los amigos; `npm ci` no lo descarga.
         run: npm ci && node node_modules/electron/install.js && npx electron-builder --win dir --x64 --publish never
@@ -84,32 +93,44 @@ jobs:
           reply=$(echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe) && echo "$reply" && [[ $reply == *'"t":"ready"'* ]]
           (cd server && npm ci) && (cd web && npm ci && npm run build) && (cd e2e && npm ci)
           echo "JOYJOY_APP=$(cygpath -m "$PWD/app/dist/win-unpacked/JoyJoy.exe")" >> "$GITHUB_ENV"
-          echo "JOYJOY_BIN=$(cygpath -m "$PWD/native/target/release")" >> "$GITHUB_ENV"
+          echo "JOYJOY_BIN=$(cygpath -m "$PWD/native/target/x86_64-pc-windows-msvc/release")" >> "$GITHUB_ENV"
           echo "SHOTS=$(cygpath -m "$RUNNER_TEMP")" >> "$GITHUB_ENV"
       - name: Dos apps conectadas entre sí
+        if: ${{ !matrix.mandos }}
         working-directory: e2e
         run: node --test app.test.ts
       - name: Instalar ViGEmBus
+        if: matrix.mandos
         run: |
           curl -sSfL -o vigem.exe https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe
           echo "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a *vigem.exe" | sha256sum -c
           MSYS_NO_PATHCONV=1 timeout 180 ./vigem.exe /exenoui /qn /norestart || echo "código $?"
           reply=$(echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe) && echo "$reply" && [[ $reply == *'"padProblem":null'* ]]
-      # Cada prueba corre aunque falle otra, para ver todos los resultados de una vez.
+      # Este Windows recién creado muestra encima de todo la bienvenida y los avisos del firewall.
+      - name: Despejar el escritorio
+        if: matrix.mandos
+        shell: powershell
+        run: |
+          Set-NetFirewallProfile -All -NotifyOnListen False
+          Stop-Process -Force -ErrorAction SilentlyContinue -Name WWAHost, CloudExperienceHostBroker, UserOOBEBroker, WebExperienceHostApp
+          # Al cerrarse la bienvenida, Windows abre el menú Inicio.
+          Start-Sleep 8
+          Stop-Process -Force -ErrorAction SilentlyContinue -Name StartMenuExperienceHost, SearchHost, TextInputHost
+          Start-Sleep 2
       - name: Mandos virtuales y cambio de puestos
-        if: ${{ !cancelled() }}
+        if: matrix.mandos
         working-directory: e2e
         run: node --test table.test.ts
       # Estos equipos no tienen salida de sonido: se instala una virtual.
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1.0.6
-        if: ${{ !cancelled() }}
+        if: ${{ !matrix.mandos }}
       - name: Silenciar apps
-        if: ${{ !cancelled() }}
+        if: ${{ !matrix.mandos }}
         working-directory: e2e
         run: node --test sound.test.ts
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: capturas-windows, path: "${{ runner.temp }}/*.png", if-no-files-found: ignore }
+        with: { name: "capturas-${{ matrix.os }}", path: "${{ runner.temp }}/*.png", if-no-files-found: ignore }
 
   publicar:
     if: startsWith(github.ref, 'refs/tags/v')

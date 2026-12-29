@@ -8,11 +8,16 @@ import { Lab, login, screenshot, until, waitVideo, Watch, WINDOWS } from './lib.
 const lab = new Lab()
 after(() => lab.close())
 const engine = WINDOWS || process.env.ENGINE === 'web' ? 'web' : 'native'
-const shot = async (name: string) => {
-  const { png, color } = await screenshot(lab)
+const shot = async (name: string, from = lab) => {
+  const { png, corners } = await screenshot(from)
   if (process.env.SHOTS) writeFileSync(join(process.env.SHOTS, `${name}.png`), png)
-  return color
+  return corners
 }
+
+/** Si las cuatro esquinas tienen ese color. Windows los redondea un poco al capturar la pantalla. */
+const filled = (corners: number[][], color: number[]) => corners.every((c) => c.every((v, i) => Math.abs(v - color[i]!) <= 4))
+const TABLE = [18, 22, 28]
+const GAME = [192, 48, 32]
 
 test('dos personas se cambian los controles con una combinación de botones', { timeout: 70_000, skip: WINDOWS }, async () => {
   // El motor solo toma este mando: los que haya enchufados de verdad no se tocan.
@@ -60,7 +65,7 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   await table.getByText('Derek pidió cambiar de puesto').waitFor()
   await table.getByText('Gus', { exact: true }).waitFor()
   await until(async () => (await shot('mesa-host')).join() !== before.join(), 'la pantalla de puestos sobre el juego')
-  assert.deepEqual(await shot('mesa-host'), [18, 22, 28], 'tapa hasta la esquina')
+  assert.ok(filled(await shot('mesa-host'), TABLE), 'tapa hasta las esquinas')
 
   // Derek va al puesto 1 y confirma. Nada de eso llega al juego.
   const [seen1, seen2] = [p1.lines.length, p2.lines.length]
@@ -163,12 +168,32 @@ test('dos amigos se cambian de puesto en el PC de otro', { timeout: 70_000 }, as
   await press(ana, 0, 0)
   await p2.see('1 304 0')
 
-  const before = await screenshot(lab)
-  await gus.getByRole('button', { name: 'Cambiar puestos' }).click()
+  const focused = () => lab.main(async () => (globalThis as any).game.isFocused() as boolean)
+  const seen = (name: string) => shot(name, lab)
+  // Un juego a pantalla completa y siempre encima: la mesa tiene que taparlo sin quitarle el foco.
+  // En Linux no hay gestor de ventanas durante las pruebas, así que basta con que tape el escritorio.
+  if (WINDOWS) {
+    await lab.main(async ({ BrowserWindow, app }) => {
+      const game = new BrowserWindow({ fullscreen: true, alwaysOnTop: true, frame: false, title: 'Juego' })
+      ;(globalThis as any).game = game
+      await game.loadURL('data:text/html,<body style="background:rgb(192,48,32)">')
+      app.focus({ steal: true })
+      game.focus()
+    })
+    await until(async () => filled(await seen('juego'), GAME), 'el juego a pantalla completa')
+    await until(focused, 'que el juego tenga el foco')
+  }
+  const before = await seen('juego')
+  assert.ok(!filled(before, TABLE))
+  // Con el juego delante no se puede hacer clic en la app: se pide como lo haría su botón.
+  await gus.getByRole('button', { name: 'Cambiar puestos' }).dispatchEvent('click')
   const tables = [ana, beto].map((p) => p.getByRole('dialog', { name: 'Cambiar de puesto' }))
   await Promise.all(tables.map((t) => t.waitFor()))
-  await until(async () => (await screenshot(lab)).color.join() === '18,22,28' && before.color.join() !== '18,22,28', 'la pantalla de puestos sobre el escritorio')
-  if (process.env.SHOTS) writeFileSync(join(process.env.SHOTS, 'mesa-amigos.png'), (await screenshot(lab)).png)
+  await until(async () => filled(await seen('mesa-amigos'), TABLE), 'la pantalla de puestos sobre el juego')
+  // Una imagen de un solo color ocupa unos 5 KB: con los puestos dibujados pesa mucho más.
+  await until(async () => (await screenshot(lab)).png.length > 20_000, 'los puestos dibujados')
+  await seen('mesa-amigos')
+  if (WINDOWS) assert.ok(await focused(), 'el juego conserva el foco')
   await press(ana, 15, 1)
   await press(ana, 15, 0)
   await press(ana, 0, 1)
@@ -182,5 +207,6 @@ test('dos amigos se cambian de puesto en el PC de otro', { timeout: 70_000 }, as
   assert.ok(![...p2.lines, ...p3.lines].includes('gone'))
   p3.command('rumble')
   await until(() => ana.evaluate(() => (window as any).__rumbles.length > 0), 'vibración en el mando de Ana')
-  await until(async () => (await screenshot(lab)).color.join() === before.color.join(), 'que se vuelva a ver el escritorio')
+  await until(async () => (await seen('juego-despues')).join() === before.join(), 'que se vuelva a ver el juego')
+  if (WINDOWS) assert.ok(await focused(), 'el juego sigue con el foco')
 })

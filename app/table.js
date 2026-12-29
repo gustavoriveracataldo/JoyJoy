@@ -47,9 +47,11 @@ export class TableWindows {
   #open(bounds) {
     const w = new BrowserWindow({
       ...bounds, show: false, frame: false, focusable: false, skipTaskbar: true, resizable: false, movable: false, hasShadow: false,
-      enableLargerThanScreen: true, backgroundColor: '#12161c', title: 'JoyJoy: cambiar de puesto',
+      thickFrame: false, roundedCorners: false, enableLargerThanScreen: true, backgroundColor: '#12161c', title: 'JoyJoy: cambiar de puesto',
       webPreferences: { preload: join(import.meta.dirname, 'table-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     })
+    // Al crearla, Windows la recorta para no tapar la barra de tareas.
+    w.setBounds(bounds)
     w.setAlwaysOnTop(true, 'screen-saver')
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     w.webContents.on('will-navigate', (e) => e.preventDefault())
@@ -61,7 +63,11 @@ export class TableWindows {
   #update(w) {
     if (!w.ready) return
     w.webContents.send('table', this.#state)
-    if (this.#state.open && !w.isVisible()) w.showInactive()
+    if (this.#state.open && !w.isVisible()) {
+      w.showInactive()
+      // Hay juegos que también se ponen «siempre encima», y se abrieron después que esta ventana.
+      w.moveTop()
+    }
     if (!this.#state.open && w.isVisible()) w.hide()
   }
   #ready = (e) => {
