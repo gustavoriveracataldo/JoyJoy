@@ -1,0 +1,6 @@
+*
+!server
+!web
+**/node_modules
+server/test
+web/dist

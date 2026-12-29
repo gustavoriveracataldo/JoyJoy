@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'" />
+    <title>JoyJoy</title>
+    <style>
+      :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #eef2f5; background: #12161c; }
+      body { min-height: 100vh; margin: 0; display: grid; place-content: center; }
+      form { display: grid; gap: 1rem; width: min(24rem, calc(100vw - 2rem)); }
+      h1, p { margin: 0; }
+      p { color: #a3b0bf; }
+      label { display: grid; gap: 0.3rem; font-weight: 600; }
+      input, button { font: inherit; min-height: 2.75rem; border-radius: 12px; padding: 0.5rem 0.9rem; }
+      input { color: inherit; background: #12161c; border: 1px solid #333d4b; }
+      button { border: 0; background: #ffd23f; color: #12161c; font-weight: 700; cursor: pointer; }
+      :focus-visible { outline: 3px solid #ffd23f; outline-offset: 2px; }
+      #error { color: #ff7d6b; }
+    </style>
+  </head>
+  <body>
+    <form>
+      <h1>¿A qué servidor te conectas?</h1>
+      <p>Tú y tus amigos deben usar la misma dirección. Pídesela a quien instaló el servidor.</p>
+      <label>Dirección del servidor<input name="server" placeholder="https://joyjoy.ejemplo.cl" autocapitalize="none" spellcheck="false" required autofocus /></label>
+      <p id="error" role="alert"></p>
+      <button>Continuar</button>
+    </form>
+    <script src="setup.js"></script>
+  </body>
+</html>

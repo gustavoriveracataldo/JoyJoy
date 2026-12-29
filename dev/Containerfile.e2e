@@ -1,0 +1,8 @@
+# Pruebas de punta a punta: la app y un navegador real dentro de una pantalla virtual.
+FROM localhost/joyjoy-dev
+RUN dnf -y --setopt=install_weak_deps=False install \
+      xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon gtk3 nss nspr alsa-lib mesa-libgbm libXScrnSaver libXtst libnotify at-spi2-core cups-libs \
+      gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free google-noto-sans-fonts \
+    && dnf clean all
+# Servidor de sonido propio de las pruebas, con varias apps sonando a la vez.
+RUN dnf -y --setopt=install_weak_deps=False install pipewire pipewire-pulseaudio wireplumber pulseaudio-utils && dnf clean all

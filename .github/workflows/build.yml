@@ -1,0 +1,72 @@
+# Compila y prueba la app en Linux y Windows. Con una etiqueta `v*`, además publica las descargas.
+name: Instaladores
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - uses: actions/checkout@v7
+      - run: >
+          dnf -y --setopt=install_weak_deps=False install rust cargo gcc cmake pkgconf-pkg-config clang-devel glibc-static
+          gstreamer1-devel gstreamer1-plugins-base-devel ffmpeg-free-devel systemd-devel pulseaudio-libs-devel nodejs npm git
+      - working-directory: native
+        run: |
+          cargo test --release --lib
+          cargo build --release --bin joyjoy-host
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --no-default-features --bin joyjoy-input --target x86_64-unknown-linux-gnu
+          mkdir -p ../app/bin/linux
+          cp target/release/joyjoy-host target/x86_64-unknown-linux-gnu/release/joyjoy-input ../app/bin/linux/
+      - working-directory: server
+        run: npm ci && npm run check && npm test
+      - working-directory: app
+        run: npm ci && npx electron-builder --linux --x64 --publish never
+      - uses: actions/upload-artifact@v7
+        with: { name: linux, path: app/dist/JoyJoy-Linux.AppImage, if-no-files-found: error }
+
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - working-directory: native
+        # Estático: así no depende de que ese PC tenga las librerías de Visual C++.
+        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+        run: |
+          cargo build --release --no-default-features --bin joyjoy-input
+          mkdir -p ../app/bin/win && cp target/release/joyjoy-input.exe ../app/bin/win/
+      - working-directory: app
+        run: npm ci && npx electron-builder --win --x64 --publish never
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: app/dist/JoyJoy-Windows-*.exe, if-no-files-found: error }
+      - name: Programa de mandos y sonido
+        run: |
+          echo '{"t":"hello"}' | app/bin/win/joyjoy-input.exe | tee /dev/stderr | grep '"t":"ready"'
+          app/bin/win/joyjoy-input.exe --audio-apps || true
+          powershell -c "Get-Service audiosrv, AudioEndpointBuilder; Get-CimInstance Win32_SoundDevice"
+      - name: Dos apps conectadas entre sí
+        run: |
+          (cd server && npm ci) && (cd web && npm ci && npm run build) && (cd e2e && npm ci)
+          cd e2e && JOYJOY_APP="$(cygpath -m "$PWD/../app/dist/win-unpacked/JoyJoy.exe")" SHOTS="$(cygpath -m "$RUNNER_TEMP")" node --test app.test.ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: capturas-windows, path: "${{ runner.temp }}/*.png", if-no-files-found: ignore }
+
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: salida }
+      - run: gh release create "$GITHUB_REF_NAME" salida/linux/* salida/windows/* --repo "$GITHUB_REPOSITORY" --title "JoyJoy ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

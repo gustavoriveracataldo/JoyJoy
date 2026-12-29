@@ -1,0 +1,7 @@
+node_modules/
+target/
+web/dist/
+app/bin/
+release/
+data/
+deploy/.env

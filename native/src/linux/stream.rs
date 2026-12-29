@@ -1,0 +1,245 @@
+//! Una sola captura y codificación para todos los espectadores.
+
+use super::capture::{self, Capture, Source};
+use super::encoder::{Encoder, Format};
+use crate::audio::Muted;
+use anyhow::{Result, anyhow};
+use bytes::Bytes;
+use gstreamer as gst;
+use gstreamer_video::prelude::*;
+use serde::Deserialize;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
+use webrtc::rtp::codecs::h264::H264Payloader;
+use webrtc::rtp::packetizer::Payloader;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub fps: u32,
+    pub max_kbps: u32,
+    pub max_height: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { fps: 60, max_kbps: 20_000, max_height: 0 }
+    }
+}
+
+/// Tamaño de los trozos de video: con cabeceras RTP, SRTP, TURN y UDP cabe en cualquier red habitual.
+const MTU: usize = 1160;
+/// Con la imagen quieta se repite el último cuadro a este ritmo, para que termine de verse nítido.
+const IDLE: Duration = Duration::from_millis(100);
+const KEY_INTERVAL: Duration = Duration::from_millis(300);
+
+pub struct VideoFrame {
+    pub payloads: Vec<Bytes>,
+    pub timestamp: u32,
+    pub key: bool,
+}
+
+struct State {
+    sample: Option<gst::Sample>,
+    fresh: bool,
+    want_key: bool,
+    viewers: usize,
+    kbps: u32,
+    settings: Settings,
+    stop: bool,
+}
+
+struct Ctl {
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+impl Ctl {
+    fn update(&self, f: impl FnOnce(&mut State)) {
+        f(&mut self.state.lock().unwrap());
+        self.wake.notify_all();
+    }
+}
+
+pub struct Stream {
+    ctl: Arc<Ctl>,
+    video: broadcast::Sender<Arc<VideoFrame>>,
+    audio: broadcast::Sender<Bytes>,
+    _capture: Capture,
+}
+
+/// Cuenta como espectador mientras exista. Sin espectadores no se gasta GPU codificando.
+pub struct Viewer {
+    ctl: Arc<Ctl>,
+    pub video: broadcast::Receiver<Arc<VideoFrame>>,
+    pub audio: broadcast::Receiver<Bytes>,
+}
+
+impl Viewer {
+    pub fn request_key(&self) {
+        self.ctl.update(|s| s.want_key = true);
+    }
+}
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.ctl.update(|s| s.viewers -= 1);
+    }
+}
+
+impl Stream {
+    /// `on_info` recibe una descripción del video; `on_error`, el motivo si la captura se corta.
+    pub fn start(
+        source: Source,
+        settings: Settings,
+        muted: Muted,
+        on_info: impl Fn(String) + Send + 'static,
+        on_error: impl Fn(String) + Send + Sync + Clone + 'static,
+    ) -> Result<Self> {
+        let ctl = Arc::new(Ctl {
+            state: Mutex::new(State {
+                sample: None,
+                fresh: false,
+                want_key: true,
+                viewers: 0,
+                kbps: settings.max_kbps.min(8_000),
+                settings,
+                stop: false,
+            }),
+            wake: Condvar::new(),
+        });
+        let (video, _) = broadcast::channel(32);
+        let (audio, _) = broadcast::channel(32);
+        let capture = capture::start(
+            source,
+            muted,
+            {
+                let ctl = ctl.clone();
+                move |sample| {
+                    ctl.update(|s| {
+                        s.sample = Some(sample);
+                        s.fresh = true;
+                    })
+                }
+            },
+            {
+                let audio = audio.clone();
+                move |packet| drop(audio.send(packet))
+            },
+            on_error.clone(),
+        )?;
+        std::thread::Builder::new().name("codificador".into()).spawn({
+            let (ctl, video) = (ctl.clone(), video.clone());
+            move || {
+                if let Err(e) = encode_loop(&ctl, &video, on_info) {
+                    on_error(format!("{e:#}"));
+                }
+            }
+        })?;
+        Ok(Stream { ctl, video, audio, _capture: capture })
+    }
+
+    pub fn watch(&self) -> Viewer {
+        let viewer = Viewer { ctl: self.ctl.clone(), video: self.video.subscribe(), audio: self.audio.subscribe() };
+        self.ctl.update(|s| {
+            s.viewers += 1;
+            s.want_key = true;
+        });
+        viewer
+    }
+
+    pub fn configure(&self, settings: Settings) {
+        self.ctl.update(|s| s.settings = settings);
+    }
+
+    pub fn set_kbps(&self, kbps: u32) {
+        let current = self.ctl.state.lock().unwrap().kbps;
+        // Cada cambio cuesta un fotograma clave: se ignoran los ajustes mínimos.
+        if kbps.abs_diff(current) * 20 > current {
+            tracing::debug!("bitrate: {current} -> {kbps} kbps");
+            self.ctl.update(|s| s.kbps = kbps);
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.ctl.update(|s| s.stop = true);
+    }
+}
+
+fn encode_loop(ctl: &Ctl, video: &broadcast::Sender<Arc<VideoFrame>>, on_info: impl Fn(String)) -> Result<()> {
+    let start = Instant::now();
+    let mut payloader = H264Payloader::default();
+    let mut encoder: Option<Encoder> = None;
+    let mut current_kbps = 0;
+    let mut due = start;
+    let mut last_key = start - KEY_INTERVAL;
+    loop {
+        // Espera un cuadro nuevo, un pedido de fotograma clave o el turno de repetir la imagen quieta.
+        let mut state = ctl.state.lock().unwrap();
+        loop {
+            if state.stop {
+                return Ok(());
+            }
+            if state.viewers == 0 {
+                state = ctl.wake.wait(state).unwrap();
+                continue;
+            }
+            let key_ready = state.want_key && last_key.elapsed() >= KEY_INTERVAL;
+            if state.sample.is_some() && (state.fresh || key_ready) {
+                break;
+            }
+            let timeout;
+            (state, timeout) = ctl.wake.wait_timeout(state, IDLE).unwrap();
+            if timeout.timed_out() && state.sample.is_some() {
+                break;
+            }
+        }
+        // Respeta el límite de FPS y, tras la pausa, toma el cuadro más reciente.
+        let interval = Duration::from_secs(1) / state.settings.fps.max(1);
+        let now = Instant::now();
+        if due > now {
+            drop(state);
+            std::thread::sleep(due - now);
+            state = ctl.state.lock().unwrap();
+        }
+        due = (due + interval).max(Instant::now());
+        let sample = state.sample.clone().ok_or_else(|| anyhow!("sin imagen"))?;
+        let want_key = state.want_key && last_key.elapsed() >= KEY_INTERVAL;
+        if want_key {
+            state.want_key = false;
+        }
+        state.fresh = false;
+        let (kbps, settings) = (state.kbps, state.settings);
+        drop(state);
+
+        let timestamp = (start.elapsed().as_micros() * 9 / 100) as u32;
+        let info = gstreamer_video::VideoInfo::from_caps(sample.caps().ok_or_else(|| anyhow!("imagen sin formato"))?)?;
+        let buffer = sample.buffer().ok_or_else(|| anyhow!("imagen vacía"))?;
+        let frame = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info)?;
+
+        let format = Format::new(info.width(), info.height(), settings.max_height, settings.fps);
+        let encoder = match &mut encoder {
+            Some(e) if e.format == format => {
+                if current_kbps != kbps {
+                    e.set_kbps(kbps);
+                }
+                e
+            }
+            slot => {
+                *slot = None; // libera la sesión anterior antes de abrir otra
+                let e = Encoder::open(format, kbps)?;
+                on_info(format!("{}×{} a {} FPS · {}", format.out_w, format.out_h, format.fps, if e.name == "h264_nvenc" { "NVENC" } else { "CPU" }));
+                slot.insert(e)
+            }
+        };
+        current_kbps = kbps;
+        let Some((data, key)) = encoder.encode(frame.plane_data(0)?, frame.plane_stride()[0] as usize, want_key)? else { continue };
+        if key {
+            last_key = Instant::now();
+        }
+        let payloads = payloader.payload(MTU, &Bytes::copy_from_slice(data)).map_err(|e| anyhow!("empaquetado: {e}"))?;
+        let _ = video.send(Arc::new(VideoFrame { payloads, timestamp, key }));
+    }
+}

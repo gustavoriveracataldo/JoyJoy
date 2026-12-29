@@ -1,0 +1,15 @@
+# Entorno de compilación de JoyJoy. No se usa en producción.
+# Debe ser la misma versión de Fedora que el host para que coincidan glibc y ffmpeg.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf -y --setopt=install_weak_deps=False install \
+      rust cargo clippy rustfmt gcc gcc-c++ make cmake pkgconf-pkg-config clang-devel \
+      gstreamer1-devel gstreamer1-plugins-base-devel \
+      ffmpeg-free-devel systemd-devel \
+      nodejs npm git which procps-ng \
+    && dnf clean all
+# Compilación cruzada del programa de entrada para Windows.
+# Y versión estática para que sirva en cualquier distribución de Linux.
+RUN dnf -y --setopt=install_weak_deps=False install mingw64-gcc rust-std-static-x86_64-pc-windows-gnu glibc-static && dnf clean all
+# Sonido por aplicación.
+RUN dnf -y --setopt=install_weak_deps=False install pulseaudio-libs-devel && dnf clean all
+WORKDIR /src
