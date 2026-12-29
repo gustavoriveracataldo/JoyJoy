@@ -10,6 +10,7 @@ class ThisPc {
   error?: string
   /** Apps de este PC que tus amigos no oyen. */
   muted: AudioApp[] = desktop?.muted ?? []
+  autostart = desktop?.autostart
   picking?: { screens: ScreenSource[]; choose: (id: Choice) => void }
   #user?: string
   #host?: WebHost
@@ -40,7 +41,7 @@ class ThisPc {
       if (desktop.engine === 'native') await desktop.startNative(device.token)
       else {
         const url = `${location.origin.replace(/^http/, 'ws')}/ws/host`
-        this.#host = new WebHost(desktop, url, device.token, this.muted.length > 0, () => this.#pick(), () => void this.forget())
+        this.#host = new WebHost(desktop, url, device.token, this.muted.length > 0, (auto) => this.#pick(auto), () => void this.forget())
       }
     } catch (e) {
       this.#user = undefined
@@ -61,6 +62,11 @@ class ThisPc {
     this.#host?.setMuting(apps.length > 0)
     this.#changed()
   }
+  async setAutostart(on: boolean) {
+    if (on === this.autostart) return
+    await desktop?.setAutostart?.(on)
+    this.autostart = on
+  }
   /** Se quitó este PC de la cuenta: se borra su credencial. */
   async forget() {
     const user = this.#user
@@ -69,16 +75,19 @@ class ThisPc {
   }
 
   /** Linux muestra su propio selector; en Windows se pregunta solo si hay más de una pantalla. */
-  async #pick(): Promise<Choice> {
+  async #pick(auto: boolean): Promise<Choice> {
     if (desktop!.platform !== 'windows') return null
     const screens = await desktop!.screens()
-    if (screens.length < 2) return screens[0]?.id
+    const last = screens.find((s) => s.id === localStorage.getItem('pantalla')) ?? screens[0]
+    // Al abrir la app puede no haber nadie enfrente: se usa la última elegida.
+    if (auto || screens.length < 2) return last?.id
     return new Promise((resolve) => {
       this.picking = {
         screens,
         choose: (id) => {
           this.picking = undefined
           this.#changed()
+          if (id) localStorage.setItem('pantalla', id)
           resolve(id)
         },
       }

@@ -30,10 +30,15 @@ _native:
 # Servidor local en http://localhost:8787
 server:
     mkdir -p {{cache}}/data
-    {{box}} -it --name joyjoy-server --network host -v {{cache}}/data:/data -e DATA_DIR=/data -e TRUST_PROXY=1 -w /src/server joyjoy-dev node src/main.ts
+    {{box}} -it --name joyjoy-server --network host -v {{cache}}/data:/data -e DATA_DIR=/data -e TRUST_PROXY=1 -w /src/server joyjoy-dev npm start
 
-# Abre la app desde el código fuente
-app server="http://localhost:8787":
+# Publica o actualiza el servidor en Cloudflare, paso a paso (gratis)
+cloudflare: _web
+    mkdir -p {{cache}}/wrangler
+    {{box}} -it --network host -v {{cache}}/wrangler:/wrangler -e XDG_CONFIG_HOME=/wrangler -w /src/server joyjoy-dev node cloudflare.ts
+
+# Abre la app desde el código fuente. Sin dirección usa la guardada, o la de `just cloudflare`
+app server="":
     JOYJOY_SERVER={{server}} {{cache}}/app_modules/electron/dist/electron app
 
 # Da al servidor local una dirección pública temporal, para probar con amigos sin contratar nada
@@ -44,6 +49,8 @@ tunnel:
 test:
     {{box}} -w /src/server joyjoy-dev npm run check
     {{box}} -w /src/server joyjoy-dev npm test
+    {{box}} -w /src/server joyjoy-dev npm run test:cloudflare
+    {{box}} -w /src/web joyjoy-dev npm test
     {{box}} -w /src/native joyjoy-dev cargo test --release --lib
     e2e/run.sh
 

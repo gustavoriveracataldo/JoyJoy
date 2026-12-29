@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { BIN, framesPerSecond, Lab, login, PAD, sample, tone, until, waitVideo, Watch } from './lib.ts'
+import { BIN, framesPerSecond, Lab, letIn, lights, login, PAD, sample, tone, until, waitVideo, Watch } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -17,10 +17,10 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
 
   const gus = await lab.page('gus')
   await login(gus, lab.url, 'gus')
-  await gus.getByRole('button', { name: 'Compartir pantalla' }).click()
+  await gus.getByRole('button', { name: 'Dejar de compartir' }).waitFor() // comparte solo, apenas se conecta
   await gus.getByRole('button', { name: 'Invitar con enlace' }).click()
   const link = await gus.getByLabel('Enlace de invitación').inputValue()
-  await gus.getByRole('button', { name: 'Cerrar' }).click()
+  await gus.getByRole('button', { name: 'Cerrar', exact: true }).click()
 
   const carlos = await lab.page('carlos')
   await carlos.goto(link)
@@ -30,7 +30,7 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
   await gus.getByText('Carlos quiere entrar').waitFor()
   if (process.env.SHOTS) await gus.screenshot({ path: join(process.env.SHOTS, 'solicitud.png') })
   const asked = Date.now()
-  await gus.getByRole('button', { name: /^Jugar/ }).click()
+  await letIn(gus, 'Carlos')
   await waitVideo(carlos)
   console.log(`# de aceptar a ver video: ${Date.now() - asked} ms`)
 
@@ -59,6 +59,8 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
   }
   await carlos.evaluate(() => (window as any).__press(0, 0, 1))
   await pad.see('1 304 1') // BTN_SOUTH presionado
+  await lights(gus, 'Carlos', 'Mando', true)
+  await lights(gus, 'Carlos', 'Teclado', false)
   await carlos.evaluate(() => { (window as any).__press(0, 0, 0); (window as any).__press(0, 7, 1); (window as any).__press(0, 14, 1); (window as any).__pads[0].axes = [-1, 0, 0, 1] })
   await pad.see('1 304 0')
   await pad.see('3 5 255') // gatillo derecho a fondo
@@ -72,8 +74,10 @@ test('Linux comparte: video, sonido, mandos, vibración, permisos y reconexión'
 
   // Quitar el permiso desenchufa el mando al instante; devolverlo recupera el mismo número.
   const permission = gus.getByRole('group', { name: 'Permisos de Carlos' }).getByRole('switch', { name: 'Mando' })
+  await lights(gus, 'Carlos', 'Mando', true)
   await permission.click()
   await pad.see('gone')
+  await lights(gus, 'Carlos', 'Mando', false)
   await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor({ state: 'detached' })
   await permission.click()
   await gus.locator('.couch .seat', { hasText: 'P2' }).waitFor()

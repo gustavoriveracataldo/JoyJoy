@@ -1,17 +1,18 @@
 // Compartir desde Windows: la captura y la codificación por hardware las hace Chromium,
 // y los mandos, el teclado y el mouse los aplica el programa nativo `joyjoy-input`.
 // Habla el mismo protocolo que el motor de Linux (native/src/linux/engine.rs).
-import { type Codec, DEFAULT_SETTINGS, type HostSettings, type Perms } from '../../../server/src/types.ts'
+import { type Active, type Codec, DEFAULT_SETTINGS, type HostSettings, type Perms } from '../../../server/src/types.ts'
+import { keepAlive } from './alive.ts'
 import type { Desktop } from './desktop.ts'
 import { type Mix, openMix } from './mix.ts'
 
-type Bridge = Pick<Desktop, 'platform' | 'capture' | 'input' | 'onInput' | 'startMix' | 'stopMix'>
+type Bridge = Pick<Desktop, 'platform' | 'capture' | 'input' | 'onInput' | 'startMix' | 'stopMix' | 'autoShare'>
 
 interface Peer { pc: RTCPeerConnection; ctl: RTCDataChannel; audio?: RTCRtpSender; video?: RTCRtpSender; early: RTCIceCandidateInit[]; timeout: number; perms: Perms }
 
 export class WebHost {
   #desktop: Bridge
-  #pick: () => Promise<string | null | undefined>
+  #pick: (auto: boolean) => Promise<string | null | undefined>
   #url: string
   #token: string
   #ws?: WebSocket
@@ -20,6 +21,8 @@ export class WebHost {
   #settings: HostSettings = DEFAULT_SETTINGS
   #stream?: MediaStream
   #starting = false
+  /** Todavía no se conecta por primera vez: ahí se decide si compartir al abrir. */
+  #fresh = true
   #peers = new Map<string, Peer>()
   #onUnlinked: () => void
   #padProblem?: string
@@ -29,10 +32,10 @@ export class WebHost {
   #muting: boolean
   #mix?: Promise<Mix>
 
-  /** `pick` pregunta qué pantalla compartir; `undefined` cancela. */
+  /** `pick` dice qué pantalla compartir y puede preguntar, salvo al abrir la app; `undefined` cancela. */
   constructor(
     desktop: Bridge, url: string, token: string, muting: boolean,
-    pick: () => Promise<string | null | undefined>, onUnlinked: () => void = () => {},
+    pick: (auto: boolean) => Promise<string | null | undefined>, onUnlinked: () => void = () => {},
   ) {
     this.#desktop = desktop
     this.#url = url
@@ -47,6 +50,7 @@ export class WebHost {
   #open() {
     const ws = new WebSocket(this.#url, ['joyjoy', this.#token])
     this.#ws = ws
+    keepAlive(ws)
     let queue = Promise.resolve()
     ws.onopen = () => {
       this.#retry = 500
@@ -113,6 +117,8 @@ export class WebHost {
         this.#settings = { ...DEFAULT_SETTINGS, ...m.settings }
         this.#setTable()
         for (const p of this.#peers.values()) void this.#tune(p)
+        if (this.#fresh && this.#settings.autoShare && this.#desktop.autoShare !== false) void this.#startSharing(true)
+        this.#fresh = false
         return
       case 'share.start':
         // Sin esperar: elegir pantalla puede tardar y no debe frenar otros mensajes.
@@ -155,13 +161,13 @@ export class WebHost {
     this.#desktop.input({ t: 'settings', combo, own: ownPad && !!this.#stream && this.#desktop.platform === 'linux', host: this.#owner })
   }
 
-  async #startSharing() {
+  async #startSharing(auto = false) {
     if (this.#stream || this.#starting) return this.#announce()
     this.#starting = true
     this.#announce()
     let error: string | undefined
     try {
-      const source = await this.#pick()
+      const source = await this.#pick(auto)
       if (source === undefined) throw new Error('no se eligió ninguna pantalla')
       const { fps, maxHeight } = this.#settings
       const stream = await new Promise<MediaStream>((resolve, reject) => {
@@ -277,7 +283,7 @@ export class WebHost {
   #closePeers(forget = false) {
     for (const id of [...this.#peers.keys()]) this.#drop(id, forget)
   }
-  #onInput(m: { t: string; peer: string; d?: string; slots?: number[]; seats?: number[]; padProblem?: string }) {
+  #onInput(m: { t: string; peer: string; d?: string; slots?: number[]; seats?: number[]; padProblem?: string; on?: Active }) {
     if (m.t === 'ready') {
       this.#padProblem = m.padProblem ?? undefined
       return this.#hello()
@@ -286,6 +292,8 @@ export class WebHost {
       this.#seats = m.seats ?? []
       return this.#send({ t: 'seats', seats: this.#seats })
     }
+    // Sin `peer` es el mando de este PC.
+    if (m.t === 'active') return this.#send({ t: 'active', peerId: m.peer, on: m.on })
     const peer = this.#peers.get(m.peer)
     if (!peer) return
     if (m.t === 'slots') this.#send({ t: 'peer.state', peerId: m.peer, state: 'slots', slots: m.slots })

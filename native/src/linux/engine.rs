@@ -7,7 +7,7 @@ use super::pair::Saved;
 use super::peer::{Event, IceServer, Peer, Who};
 use super::stream::{Settings, Stream};
 use crate::audio::Muted;
-use crate::input::{Local, Perms, Shared, TICK, Watch};
+use crate::input::{Active, Local, Perms, Shared, TICK, Watch};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
@@ -61,6 +61,8 @@ enum FromServer {
     PeerClose { peer_id: String, #[serde(default)] forget: bool },
     #[serde(rename = "signal")]
     Signal { peer_id: String, data: Value },
+    #[serde(rename = "ping")]
+    Ping,
 }
 
 /// Sucesos internos que no vienen del servidor.
@@ -88,6 +90,8 @@ struct Engine {
     local: Option<Local>,
     codecs: Vec<Codec>,
     seats: Vec<u8>,
+    /// Todavía no se conecta por primera vez: ahí se decide si compartir al abrir.
+    fresh: bool,
     events: mpsc::UnboundedSender<Event>,
     internal: mpsc::UnboundedSender<Internal>,
     out: Vec<Value>,
@@ -109,10 +113,13 @@ pub async fn run(options: Options, mut app: mpsc::UnboundedReceiver<FromApp>) ->
         local: None,
         codecs: vec![Codec::H264],
         seats: vec![],
+        fresh: true,
         events,
         internal,
         out: vec![],
     };
+    // Solo importa lo último: sin servidor no se acumulan avisos.
+    let (own, mut own_rx) = watch::channel(Active::default());
     // La mesa sigue funcionando aunque se corte la conexión con el servidor.
     tokio::spawn({
         let (shared, muted, managed, internal) = (engine.shared.clone(), engine.options.muted.clone(), engine.options.managed, engine.internal.clone());
@@ -123,13 +130,16 @@ pub async fn run(options: Options, mut app: mpsc::UnboundedReceiver<FromApp>) ->
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
-                        let (table, seats) = watch.look(&shared);
-                        if let Some(table) = table.filter(|_| managed) {
+                        let news = watch.look(&shared);
+                        if let Some(table) = news.table.filter(|_| managed) {
                             let mut out = std::io::stdout().lock();
                             let _ = writeln!(out, "{table}").and_then(|_| out.flush());
                         }
-                        if let Some(seats) = seats {
+                        if let Some(seats) = news.seats {
                             let _ = internal.send(Internal::Seats(seats));
+                        }
+                        if let Some(active) = news.active {
+                            own.send_replace(active);
                         }
                     }
                     Some(msg) = app.recv() => match msg {
@@ -147,7 +157,7 @@ pub async fn run(options: Options, mut app: mpsc::UnboundedReceiver<FromApp>) ->
     let mut wait = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        let result = engine.session(&mut events_rx, &mut internal_rx).await;
+        let result = engine.session(&mut events_rx, &mut internal_rx, &mut own_rx).await;
         engine.close_all(false).await;
         match result {
             Err(e) if e.downcast_ref::<Unlinked>().is_some() => return Err(e),
@@ -172,7 +182,12 @@ impl std::fmt::Display for Unlinked {
 impl std::error::Error for Unlinked {}
 
 impl Engine {
-    async fn session(&mut self, events: &mut mpsc::UnboundedReceiver<Event>, internal: &mut mpsc::UnboundedReceiver<Internal>) -> Result<()> {
+    async fn session(
+        &mut self,
+        events: &mut mpsc::UnboundedReceiver<Event>,
+        internal: &mut mpsc::UnboundedReceiver<Internal>,
+        own: &mut watch::Receiver<Active>,
+    ) -> Result<()> {
         let url = self.options.server.replacen("http", "ws", 1) + "/ws/host";
         let mut request = url.into_client_request()?;
         request.headers_mut().insert("authorization", format!("Bearer {}", self.options.token).parse()?);
@@ -209,6 +224,10 @@ impl Engine {
                 }
                 Some(event) = events.recv() => self.on_event(event).await,
                 Some(event) = internal.recv() => self.on_internal(event).await,
+                Ok(()) = own.changed() => {
+                    let on = *own.borrow_and_update();
+                    self.out.push(json!({ "t": "active", "on": on }));
+                }
                 _ = tick.tick() => {
                     if heard.elapsed() > Duration::from_secs(50) {
                         bail!("el servidor dejó de responder");
@@ -243,6 +262,10 @@ impl Engine {
                 self.shared.pads.lock().unwrap().set_host(owner);
                 tracing::info!("conectado como «{name}»");
                 self.configure(settings);
+                let wanted = settings.auto_share && self.options.managed && std::env::var_os("JOYJOY_AUTOSHARE").is_none_or(|v| v != "no");
+                if std::mem::take(&mut self.fresh) && wanted {
+                    self.share_start(false);
+                }
             }
             FromServer::Settings { settings } => self.configure(settings),
             FromServer::ShareStart { pick } => self.share_start(pick),
@@ -277,6 +300,7 @@ impl Engine {
                     self.out.push(json!({ "t": "peer.state", "peerId": peer_id, "state": "closed" }));
                 }
             }
+            FromServer::Ping => self.out.push(json!({ "t": "pong" })),
             FromServer::PeerPerms { peer_id, perms } => {
                 if let Some(peer) = self.peers.get(&peer_id) {
                     peer.set_perms(perms);
@@ -425,6 +449,7 @@ impl Engine {
         match event {
             Event::Signal(id, data) => self.out.push(json!({ "t": "signal", "peerId": id, "data": data })),
             Event::Slots(id) => self.send_slots(&id),
+            Event::Active(id, on) => self.out.push(json!({ "t": "active", "peerId": id, "on": on })),
             Event::Connected(id) => {
                 let slots = self.peers.get(&id).map(Peer::slots);
                 self.out.push(json!({ "t": "peer.state", "peerId": id, "state": "connected", "slots": slots }));

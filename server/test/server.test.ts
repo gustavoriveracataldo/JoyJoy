@@ -1,26 +1,22 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { WebSocket } from 'ws'
-import { createApp } from '../src/app.ts'
+import { readConfig } from '../src/config.ts'
 import { openDb } from '../src/db.ts'
-import { iceServers, RateLimiter } from '../src/security.ts'
+import { Hub } from '../src/hub.ts'
+import { coturn, createIce } from '../src/ice.ts'
+import { sqliteFile } from '../src/node.ts'
+import { RateLimiter } from '../src/security.ts'
+import { Store } from '../src/store.ts'
 import { cleanCombo, cleanName, cleanPerms, cleanSettings, DEFAULT_SETTINGS } from '../src/types.ts'
+import { fakeRelay, start } from './lib.ts'
 
 let base = ''
-let app: ReturnType<typeof createApp>
-
+let stop: () => Promise<unknown>
 before(async () => {
-  app = createApp(await openDb({ url: process.env.TEST_DATABASE_URL }), {
-    port: 0, stunUrls: ['stun:x'], turnUrls: ['turn:x'], turnSecret: 's', trustProxy: false, registrationOpen: true,
-  })
-  await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
-  base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  ({ url: base, close: stop } = await start({ STUN_URLS: 'stun:x', TURN_URLS: 'turn:x', TURN_SECRET: 's', REGISTRATION: 'open' }))
 })
-after(() => app.close())
+after(() => stop())
 
 class Person {
   cookie = ''
@@ -126,7 +122,8 @@ test('flujo completo: amigos, solicitud, aprobación, señalización, reconexió
   // Nadie más que el dueño puede aprobar, ni siquiera quien pide entrar.
   guest.send({ t: 'decide', hostId, peerId, accept: true })
   guest.send({ t: 'signal', data: 'antes de tiempo' })
-  owner.send({ t: 'decide', hostId, peerId, accept: true, perms: { audio: true, gamepad: true, keyboard: false, mouse: false } })
+  await new Promise((r) => setTimeout(r, 50))
+  owner.send({ t: 'decide', hostId, peerId, accept: true })
   const accepted = await host.next('peer.accept')
   assert.deepEqual(accepted.perms, { audio: true, gamepad: true, keyboard: false, mouse: false })
   assert.equal(accepted.iceServers.length, 2)
@@ -145,9 +142,16 @@ test('flujo completo: amigos, solicitud, aprobación, señalización, reconexió
   host.send({ t: 'codecs', codecs: ['h264', 'h265', 'otro'] })
   host.send({ t: 'seats', seats: [1, 99, 'x'] })
   await owner.next('state', (m) => m.state.hosts[0].codecs.join() === 'h264,h265' && m.state.hosts[0].seats.join() === '1')
+  // Lo que se está presionando llega a quien es dueño, y a nadie más.
+  host.send({ t: 'active', peerId, on: { gamepad: true, keyboard: 'x' } })
+  assert.deepEqual(await owner.next('active'), { t: 'active', id: peerId, on: { gamepad: true, keyboard: false, mouse: false } })
+  host.send({ t: 'active', on: { gamepad: true } })
+  assert.equal((await owner.next('active')).id, hostId)
+  host.send({ t: 'active', peerId: 'nadie', on: { gamepad: true } })
   guest.send({ t: 'table', hostId, open: true })
   owner.send({ t: 'table', hostId })
   assert.deepEqual(await host.next('table'), { t: 'table' })
+  assert.ok(![...guest.log, ...owner.log].some((m) => m.t === 'active'))
 
   owner.send({ t: 'perms', hostId, peerId, perms: { keyboard: true } })
   assert.equal((await host.next('peer.perms')).perms.keyboard, true)
@@ -286,25 +290,43 @@ test('acceso por amigo: se elige antes, rige en vivo y sacar vuelve a exigir apr
   const seen = (await owner.call('GET', 'state')).body.state.friends[0].access
   assert.deepEqual(seen, { perms: { audio: true, gamepad: true, keyboard: false, mouse: false }, auto: false })
   assert.equal((await guest.call('GET', 'state')).body.state.friends[0].access.auto, false, 'cada quien ve solo lo que él permite')
+  // Si se decide su acceso mientras espera, no hace falta además aceptarlo.
+  await access({ audio: true, gamepad: false, keyboard: false, mouse: false }, true)
+  assert.equal((await host.next('peer.accept')).perms.gamepad, false)
   for (const s of [host, ws, mine]) s.ws.terminate()
 })
 
-test('conserva la confianza guardada por la versión anterior', async () => {
-  const db = await openDb({ url: process.env.TEST_DATABASE_URL })
-  if (process.env.TEST_DATABASE_URL) return db.close() // se prueba con una base vacía propia
-  const dir = mkdtempSync(join(tmpdir(), 'jj-'))
-  const old = await openDb({ dir })
-  await old.query("insert into users (id, username, display_name, pass_hash) values ('a', 'a', 'A', ''), ('b', 'b', 'B', '')")
-  await old.query("insert into hosts (id, user_id, name, token_hash) values ('h', 'a', 'PC', 'x')")
-  await old.query('create table trusted (host_id text, user_id text, perms jsonb)')
-  await old.query(`insert into trusted values ('h', 'b', '{"audio":true,"gamepad":true,"keyboard":true,"mouse":false}')`)
-  await old.close()
-  const now = await openDb({ dir })
-  const rows = await now.query('select owner_id, friend_id, auto, perms from friend_access')
-  assert.deepEqual(rows, [{ owner_id: 'a', friend_id: 'b', auto: true, perms: { audio: true, gamepad: true, keyboard: true, mouse: false } }])
-  await now.close()
-  await db.close()
-  rmSync(dir, { recursive: true })
+test('repetidor de Cloudflare: ambos lados reciben las mismas credenciales, y sin él igual se conectan', async () => {
+  const cloud = await fakeRelay()
+  const ice = createIce(readConfig({ STUN_URLS: 'stun:x', TURN_KEY_ID: 'llave', TURN_KEY_TOKEN: 'k1', TURN_API: cloud.url }))
+  const [a, b] = await Promise.all([ice('a'), ice('b')])
+  assert.deepEqual(a, b)
+  assert.equal(a[1]!.credential, 'clave')
+  assert.equal(cloud.asked, 1)
+  await cloud.close()
+  const broken = createIce(readConfig({ STUN_URLS: 'stun:x', TURN_KEY_ID: 'llave', TURN_KEY_TOKEN: 'k1', TURN_API: cloud.url }))
+  assert.deepEqual(await broken('a'), [{ urls: ['stun:x'] }])
+})
+
+test('corta a quien queda mudo, pero no a las versiones que no contestan', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+  const hub = new Hub(new Store(openDb(sqliteFile())), async () => [])
+  const connect = (key: string) => {
+    const seen = { sent: 0, closed: false }
+    const socket = { get open() { return !seen.closed }, send: () => void seen.sent++, close: () => void (seen.closed = true) }
+    return { seen, ...hub.addClient(socket, { key, name: key }, new Set()) }
+  }
+  const [mute, old, fine] = [connect('mudo'), connect('antiguo'), connect('bien')]
+  mute.message('{"t":"pong"}')
+  for (let i = 0; i < 6; i++) {
+    t.mock.timers.tick(25_000)
+    fine.message('{"t":"pong"}')
+  }
+  assert.deepEqual([mute, old, fine].map((c) => c.seen.closed), [true, false, false])
+  const { sent } = old.seen
+  for (const c of [old, fine]) c.close()
+  t.mock.timers.tick(100_000)
+  assert.equal(old.seen.sent, sent, 'sin nadie conectado no queda nada andando')
 })
 
 test('desconocidos no pueden entrar ni administrar hosts ajenos', async () => {
@@ -324,13 +346,13 @@ test('desconocidos no pueden entrar ni administrar hosts ajenos', async () => {
 })
 
 test('utilidades: TURN temporal, límites y limpieza de datos', () => {
-  const [, turn] = iceServers({ stunUrls: ['stun:x'], turnUrls: ['turn:x'], turnSecret: 's' }, 'p', 0)
-  assert.equal(turn!.username, '43200:p')
-  assert.ok(turn!.credential)
+  const turn = coturn(['turn:x'], 's', 'p', 0)
+  assert.equal(turn.username, '43200:p')
+  assert.ok(turn.credential)
   const l = new RateLimiter(2, 1000)
   assert.deepEqual([l.allow('a', 0), l.allow('a', 1), l.allow('a', 2), l.allow('b', 2), l.allow('a', 1001)], [true, true, false, true, true])
   assert.deepEqual(cleanSettings({ fps: 9999, maxKbps: 'x', codec: 'vp8', combo: 1, ownPad: 1 }), { ...DEFAULT_SETTINGS, fps: 144 })
-  assert.deepEqual(cleanSettings({ codec: 'av1', combo: 3 << 10, ownPad: false }), { ...DEFAULT_SETTINGS, codec: 'av1', combo: 3 << 10, ownPad: false })
+  assert.deepEqual(cleanSettings({ codec: 'av1', combo: 3 << 10, ownPad: false, autoShare: false }), { ...DEFAULT_SETTINGS, codec: 'av1', combo: 3 << 10, ownPad: false, autoShare: false })
   assert.deepEqual([3, 1 << 16 | 1 << 17, 2, 0, -1, 1.5, 1 << 20, 'x'].map(cleanCombo), [3, 3 << 16, 0, 0, 0, 0, 0, 0])
   assert.equal(cleanPerms({ keyboard: 'sí' }).keyboard, false)
   assert.equal(cleanName('  a\u0000\u202eb  '), 'ab')

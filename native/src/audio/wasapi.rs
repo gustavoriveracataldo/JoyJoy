@@ -12,6 +12,7 @@ use wasapi::{
 };
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 
 const FRAME: usize = 8; // dos canales de f32
 
@@ -34,6 +35,23 @@ fn processes() -> Processes {
         CloseHandle(snapshot);
     }
     all
+}
+
+/// Ruta del ejecutable de un proceso, si Windows deja verla.
+fn program(pid: u32) -> Option<String> {
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    // SAFETY: `len` entra con el tamaño del búfer y sale con lo escrito; el proceso se cierra al terminar.
+    let found = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let found = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        found
+    };
+    found.then(|| String::from_utf16_lossy(&path[..len as usize]))
 }
 
 /// Procesos con el sonido abierto en cualquier salida, y si están sonando.
@@ -97,7 +115,12 @@ pub fn apps() -> Result<Vec<App>> {
         bail!("Para elegir qué apps se oyen hace falta Windows 10 versión 2004 o posterior.");
     }
     let all = processes();
-    Ok(sessions()?.into_iter().filter_map(|(pid, playing)| App::new(owner(&all, pid), None, playing)).collect())
+    let app = |(pid, playing)| {
+        let (pid, name) = owner(&all, pid)?;
+        let app = App::new(Some(name), None, playing)?;
+        Some(App { icon: program(pid).into_iter().collect(), ..app })
+    };
+    Ok(sessions()?.into_iter().filter_map(app).collect())
 }
 
 pub fn run(muted: &Muted, stop: &AtomicBool, out: &mut dyn FnMut(&[f32])) -> Result<()> {

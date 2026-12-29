@@ -31,6 +31,8 @@ pub struct App {
     pub name: String,
     /// Falso si tiene el sonido abierto pero en pausa.
     pub playing: bool,
+    /// Dónde encontrar su icono: nombres con que el escritorio la conoce en Linux, su ejecutable en Windows.
+    pub icon: Vec<String>,
 }
 
 /// Programas que ejecutan a otros: por sí solos no dicen qué app es.
@@ -54,7 +56,7 @@ impl App {
         let shown = if shown.to_lowercase().ends_with(".exe") { &shown[..shown.len() - 4] } else { shown };
         let mut letters = shown.chars();
         let name = letters.next().map(|c| c.to_uppercase().chain(letters).collect())?;
-        Some(App { key: key(id), name, playing })
+        Some(App { key: key(id), name, playing, icon: vec![] })
     }
 }
 
@@ -97,7 +99,11 @@ pub fn apps() -> Result<Vec<App>> {
     let mut apps: Vec<App> = vec![];
     for app in backend::apps()?.into_iter().filter(|a| !a.key.starts_with("joyjoy")) {
         match apps.iter_mut().find(|a| a.key == app.key) {
-            Some(known) => known.playing |= app.playing,
+            Some(known) => {
+                known.playing |= app.playing;
+                let new: Vec<String> = app.icon.into_iter().filter(|i| !known.icon.contains(i)).collect();
+                known.icon.extend(new);
+            }
             None => apps.push(app),
         }
     }

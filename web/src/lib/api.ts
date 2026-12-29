@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { StateView } from '../../../server/src/types.ts'
+import { keepAlive } from './alive.ts'
 
 export async function api<T = Record<string, never>>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response
@@ -44,6 +45,7 @@ class Socket {
     if (this.#ws) return
     const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws`)
     this.#ws = ws
+    keepAlive(ws)
     ws.onopen = () => {
       this.#retry = 500
       this.#set({ online: true })

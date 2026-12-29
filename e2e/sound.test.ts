@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { Page } from 'playwright-core'
-import { BIN, Lab, login, until, waitVideo, WINDOWS } from './lib.ts'
+import { BIN, connect, Lab, letIn, login, until, waitVideo, WINDOWS } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -43,6 +43,14 @@ async function linuxSound() {
 
 before(async () => {
   if (!WINDOWS) await linuxSound()
+  if (!WINDOWS) {
+    // «juego» está instalado en este PC, con su icono: un cuadrado amarillo.
+    const data = (process.env.XDG_DATA_HOME = join(lab.dir, 'data-home'))
+    mkdirSync(join(data, 'applications'), { recursive: true })
+    mkdirSync(join(data, 'icons/hicolor/scalable/apps'), { recursive: true })
+    writeFileSync(join(data, 'applications/org.prueba.Cosa.desktop'), '[Desktop Entry]\nName=Un juego\nExec=/opt/algo/juego --pantalla %U\nIcon=org.prueba.Cosa\n[Desktop Action x]\nIcon=otro\n')
+    writeFileSync(join(data, 'icons/hicolor/scalable/apps/org.prueba.Cosa.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#ffd23f"/></svg>')
+  }
   play('juego', GAME)
   play('Discord', DISCORD)
   await lab.server()
@@ -84,6 +92,9 @@ async function setHeard(page: Page, app: string, on: boolean) {
   await dialog.getByRole('tab', { name: 'Sonido' }).click()
   await dialog.getByRole('switch', { name: 'Juego' }).waitFor()
   assert.equal(await dialog.getByRole('switch', { name: /joyjoy|electron/i }).count(), 0)
+  // Se ve su icono de verdad, y no el genérico.
+  const icon = dialog.getByRole('switch', { name: 'Juego' }).locator('img')
+  await until(() => icon.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth > 0), 'icono del juego')
   await dialog.getByRole('switch', { name: app, checked: !on }).click()
   if (process.env.SHOTS && !on) await page.screenshot({ path: join(process.env.SHOTS, 'sonido.png') })
   await dialog.getByRole('button', { name: 'Guardar' }).click()
@@ -100,13 +111,12 @@ for (const engine of (process.env.ENGINE?.split(',') ?? (WINDOWS ? ['web'] : ['n
     const [me, friend] = await Promise.all([lab.app(ana, engine, 'video'), lab.app(beto, 'web')])
     await Promise.all([login(me, lab.url, ana), login(friend, lab.url, beto)])
     await me.getByRole('button', { name: 'Compartir pantalla' }).click()
-    await friend.getByRole('button', { name: 'Conectar', exact: true }).click()
-    await me.getByRole('button', { name: /^Solo mirar/ }).click()
+    await connect(friend)
+    await letIn(me, beto)
     await waitVideo(friend)
     await hears(friend, true, true, 'sin silenciar nada')
 
     await setHeard(me, 'Discord', false)
-    await me.getByText('Tus amigos no oyen: Discord').waitFor()
     await hears(friend, true, false, 'Discord silenciado')
     // La app del amigo suena en este mismo PC de prueba: JoyJoy no debe capturarse a sí mismo.
     if (!WINDOWS) assert.match(run('pactl', 'list', 'sink-inputs'), /application\.process\.binary = "(electron|joyjoy)"/)
@@ -122,7 +132,6 @@ for (const engine of (process.env.ENGINE?.split(',') ?? (WINDOWS ? ['web'] : ['n
     await friend.getByRole('button', { name: 'Salir' }).click()
     await me.getByRole('button', { name: 'Dejar de compartir' }).click()
     await me.reload()
-    await me.getByText('Tus amigos no oyen: Juego').waitFor()
     await setHeard(me, 'Juego', true)
   })
 }

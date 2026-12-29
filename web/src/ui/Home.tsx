@@ -4,15 +4,9 @@ import { api, socket, useServer } from '../lib/api.ts'
 import { desktop } from '../lib/desktop.ts'
 import { thisPc } from '../lib/thispc.ts'
 import { go } from './App.tsx'
-import { PadArt } from './Pad.tsx'
-import { Dialog, ErrorText, Logo, PERMISSIONS, PermToggles, PLATFORM_NAMES, samePerms, Seat, useAction } from './parts.tsx'
+import { ICONS, IconButton } from './icons.tsx'
+import { Dialog, ErrorText, Logo, OwnPad, PERMISSIONS, PermToggles, PLATFORM_NAMES, Seat, useAction } from './parts.tsx'
 import { HostSettings } from './Settings.tsx'
-
-const PRESETS: { name: string; hint: string; perms: Perms }[] = [
-  { name: 'Jugar', hint: 'Ve, escucha y usa su mando', perms: { audio: true, gamepad: true, keyboard: false, mouse: false } },
-  { name: 'Solo mirar', hint: 'Ve y escucha, sin controlar nada', perms: { audio: true, gamepad: false, keyboard: false, mouse: false } },
-  { name: 'Control total', hint: 'También teclado y mouse: podrá usar tu PC como tú', perms: { audio: true, gamepad: true, keyboard: true, mouse: true } },
-]
 
 export function Home({ state }: { state: StateView }) {
   const { online } = useServer()
@@ -22,7 +16,8 @@ export function Home({ state }: { state: StateView }) {
 
   // La app sigue en la bandeja mientras se comparte, y avisa cuando alguien quiere entrar.
   const sharing = current?.share === 'on'
-  useEffect(() => desktop?.setSharing(sharing), [sharing])
+  const busy = !!current?.peers.some((p) => p.status === 'connected')
+  useEffect(() => desktop?.setSharing(sharing, busy), [sharing, busy])
   const announced = useRef(new Set<string>())
   useEffect(() => {
     for (const p of current?.peers ?? []) {
@@ -45,14 +40,14 @@ export function Home({ state }: { state: StateView }) {
         <div className="row">
           {!online && <span className="warn" role="status">Reconectando…</span>}
           <span>{state.me.name} <span className="muted">@{state.me.username}</span></span>
-          <button className="quiet" onClick={() => void logout()}>Salir</button>
+          <IconButton icon="leave" name="Cerrar sesión" className="quiet" onClick={() => void logout()} />
         </div>
       </header>
       <main>
         <section aria-labelledby="mine">
           <h2 id="mine">{mine.length > 1 ? 'Tus PC' : 'Tu PC'}</h2>
           <ErrorText>{thisPc.error && `Este PC no quedó disponible: ${thisPc.error}`}</ErrorText>
-          {mine.map((h) => <HostCard key={h.id} host={h} here={h.id === thisPc.id} me={state.me.name} friends={state.friends} />)}
+          {mine.map((h) => <HostCard key={h.id} host={h} here={h.id === thisPc.id} me={state.me.name} />)}
           {!mine.length && !desktop && (
             <div className="card">
               <h3>Comparte tu pantalla desde la app</h3>
@@ -66,59 +61,51 @@ export function Home({ state }: { state: StateView }) {
   )
 }
 
-function HostCard({ host, here, me, friends }: { host: HostView; here: boolean; me: string; friends: FriendView[] }) {
+function HostCard({ host, here, me }: { host: HostView; here: boolean; me: string }) {
   const [settings, setSettings] = useState(false)
-  const pending = host.peers.filter((p) => p.status === 'pending')
   const inside = host.peers.filter((p) => p.status !== 'pending')
   const on = host.share === 'on'
   const seated = on && host.seats.length + inside.flatMap((p) => p.slots).length > 0
   const command = (msg: Record<string, unknown>) => socket.send({ ...msg, hostId: host.id } as never)
   return (
     <article className="card host" data-live={on || undefined}>
-      <header className="row spread">
+      <header className="row spread wrap">
         <div>
           <h3>{host.name}{here && <span className="tag">Este PC</span>}</h3>
           <p className="muted">
             {[host.platform && PLATFORM_NAMES[host.platform], !host.online ? 'Apagado o con JoyJoy cerrado' : on ? (host.video ?? 'Compartiendo') : 'Listo para compartir'].filter(Boolean).join(' · ')}
           </p>
         </div>
-        <button className="quiet" onClick={() => setSettings(true)}>Ajustes</button>
+        <div className="tools">
+          {on && !here && <IconButton icon="play" name="Conectarme" className="primary" onClick={() => go(`/play/${host.id}`)} />}
+          {on && <InviteButton host={host} />}
+          {seated && <IconButton icon="swap" name="Cambiar puestos" onClick={() => command({ t: 'table' })} />}
+          {host.online && host.share === 'off' && host.platform === 'linux' && (
+            <IconButton icon="screens" name="Elegir otra pantalla" onClick={() => command({ t: 'share', on: true, pick: true })} />
+          )}
+          <IconButton icon="settings" name="Ajustes" onClick={() => setSettings(true)} />
+          {on && <IconButton icon="stop" name="Dejar de compartir" className="kick" onClick={() => command({ t: 'share', on: false })} />}
+          {host.online && !on && (
+            <button className="primary row" disabled={host.share === 'starting'} onClick={() => command({ t: 'share', on: true })}>
+              {ICONS.share}{host.share === 'starting' ? 'Eligiendo pantalla…' : 'Compartir pantalla'}
+            </button>
+          )}
+        </div>
       </header>
 
-      {pending.map((p) => <Request key={p.id} peer={p} friend={friends.find((f) => f.id === p.userId)} command={command} />)}
-
-      {host.online && (
-        <div className="row wrap">
-          {on
-            ? <button className="danger" onClick={() => command({ t: 'share', on: false })}>Dejar de compartir</button>
-            : <button className="primary big" disabled={host.share === 'starting'} onClick={() => command({ t: 'share', on: true })}>
-                {host.share === 'starting' ? 'Elige la pantalla en ese PC…' : 'Compartir pantalla'}
-              </button>}
-          {!on && host.share === 'off' && host.platform === 'linux' && (
-            <button className="quiet" onClick={() => command({ t: 'share', on: true, pick: true })}>Elegir otra pantalla</button>
-          )}
-          {on && !here && <button className="primary" onClick={() => go(`/play/${host.id}`)}>Conectarme</button>}
-          {on && <InviteButton host={host} />}
-          {seated && <button onClick={() => command({ t: 'table' })}>Cambiar puestos</button>}
-        </div>
-      )}
       <ErrorText>{host.error && `No se pudo compartir: ${host.error}.`}</ErrorText>
       {host.padProblem && <p className="warn">Tus amigos no podrán usar mandos en este PC. {host.padProblem}</p>}
-
-      {here && thisPc.muted.length > 0 && <p className="muted">Tus amigos no oyen: {thisPc.muted.map((a) => a.name).join(', ')}</p>}
 
       {on && (
         <ul className="couch" aria-label="Quién está jugando">
           <li>
             {(host.seats.length ? host.seats : inside.some((p) => p.slots.includes(1)) ? [] : [1]).map((n) => <Seat key={n} n={n} />)}
-            <span>{me}</span>
-            {here && host.seats.length > 0 && <small className="muted">Tu mando entra al juego por JoyJoy: abre el juego después de compartir.</small>}
+            <span className="grow">{me}</span>
+            {host.seats.length > 0 && <div className="tools own">{here && <Reminder />}<OwnPad host={host.id} /></div>}
           </li>
           {inside.map((p) => <Player key={p.id} peer={p} command={command} />)}
-          {!inside.length && <li className="muted">Aún no hay nadie más. Cuando alguien entre, aquí eliges qué puede usar y puedes sacarlo.</li>}
         </ul>
       )}
-      {seated && <p className="row muted small hint"><PadArt combo={host.settings.combo} /><span>Para cambiar de puesto desde el juego, mantén estos botones en cualquier mando.</span></p>}
       {settings && <HostSettings host={host} here={here} onClose={() => setSettings(false)} />}
     </article>
   )
@@ -126,25 +113,29 @@ function HostCard({ host, here, me, friends }: { host: HostView; here: boolean; 
 
 type Command = (msg: Record<string, unknown>) => void
 
-function Request({ peer, friend, command }: { peer: PeerView; friend?: FriendView; command: Command }) {
-  const [remember, setRemember] = useState(false)
-  // Si ya elegiste otro acceso para este amigo, esa es la opción principal.
-  const usual = PRESETS.some((p) => samePerms(p.perms, peer.perms)) ? [] : [{ name: 'Su acceso habitual', hint: summary(peer.perms), perms: peer.perms }]
-  const decide = (accept: boolean, perms?: Perms) => command({ t: 'decide', peerId: peer.id, accept, perms, remember })
+/** Aparece encima al empezar a compartir y después queda guardado en su icono. */
+function Reminder() {
+  const [open, setOpen] = useState(true)
+  useEffect(() => {
+    const timer = setTimeout(() => setOpen(false), 10_000)
+    return () => clearTimeout(timer)
+  }, [])
   return (
-    <div className="request" role="alert">
-      <h4>{peer.name} quiere entrar</h4>
-      <div className="presets">
-        {[...usual, ...PRESETS].map((p) => (
-          <button key={p.name} className={samePerms(p.perms, peer.perms) ? 'primary' : ''} onClick={() => decide(true, p.perms)}><strong>{p.name}</strong><span>{p.hint}</span></button>
-        ))}
-      </div>
-      <div className="row spread wrap">
-        {friend
-          ? <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />Dejarle entrar siempre</label>
-          : <span className="muted">{peer.userId ? 'Entró con un enlace y no está entre tus amigos' : 'Entró con un enlace, sin cuenta'}</span>}
-        <button className="quiet" onClick={() => decide(false)}>Rechazar</button>
-      </div>
+    <div className="tip">
+      <IconButton icon="info" name="Sobre tu mando" aria-expanded={open} onClick={() => setOpen(!open)} />
+      {open && <p role="status" onClick={() => setOpen(false)}>Abre el juego después de compartir, o no verá tu mando.</p>}
+    </div>
+  )
+}
+
+/** Alguien espera para entrar. Lo que podrá usar ya está decidido en sus ajustes. */
+function Request({ peer, host, friend }: { peer: PeerView; host: HostView; friend: boolean }) {
+  const decide = (accept: boolean) => socket.send({ t: 'decide', hostId: host.id, peerId: peer.id, accept })
+  return (
+    <div className="card row request" role="alert">
+      <p className="grow"><strong>{peer.name}</strong> quiere entrar{!friend && <small className="muted">{peer.userId ? 'Llegó con un enlace y no es tu amigo' : 'Llegó con un enlace, sin cuenta'}</small>}</p>
+      <IconButton icon="check" name={`Aceptar a ${peer.name}`} className="primary" onClick={() => decide(true)} />
+      <IconButton icon="close" name={`Rechazar a ${peer.name}`} className="quiet" onClick={() => decide(false)} />
     </div>
   )
 }
@@ -159,8 +150,10 @@ function Player({ peer, command }: { peer: PeerView; command: Command }) {
     <li>
       {peer.slots.length ? peer.slots.map((n) => <Seat key={n} n={n} />) : <span className="seat empty" title="Sin mando">–</span>}
       <span className="grow">{peer.name}{peer.status === 'connecting' && <span className="muted"> conectando…</span>}</span>
-      <button className="kick" onClick={() => command({ t: 'kick', peerId: peer.id })}>Sacar</button>
-      <PermToggles label={`Permisos de ${peer.name}`} perms={peer.perms} onChange={(perms) => command({ t: 'perms', peerId: peer.id, perms })} />
+      <div className="tools">
+        <PermToggles label={`Permisos de ${peer.name}`} perms={peer.perms} peer={peer.id} onChange={(perms) => command({ t: 'perms', peerId: peer.id, perms })} />
+        <IconButton icon="kick" name={`Sacar a ${peer.name}`} className="kick" onClick={() => command({ t: 'kick', peerId: peer.id })} />
+      </div>
     </li>
   )
 }
@@ -173,7 +166,7 @@ function InviteButton({ host }: { host: HostView }) {
   const link = code && `${location.origin}/i/${code}`
   return (
     <>
-      <button disabled={busy} onClick={() => void run(async () => { if (!code) await api('POST', `hosts/${host.id}/invites`); setOpen(true) })}>Invitar con enlace</button>
+      <IconButton icon="link" name="Invitar con enlace" disabled={busy} onClick={() => void run(async () => { if (!code) await api('POST', `hosts/${host.id}/invites`); setOpen(true) })} />
       <ErrorText>{error}</ErrorText>
       {open && link && (
         <Dialog title="Invitar con enlace" onClose={() => setOpen(false)}>
@@ -206,12 +199,13 @@ function Friends({ state }: { state: StateView }) {
   return (
     <section aria-labelledby="friends">
       <h2 id="friends">Amigos</h2>
+      {state.hosts.flatMap((h) => h.peers.filter((p) => p.status === 'pending').map((p) => <Request key={p.id} peer={p} host={h} friend={state.friends.some((f) => f.id === p.userId)} />))}
       {state.requests.filter((r) => r.incoming).map((r) => (
         <div className="card row spread wrap" key={r.id}>
           <span><strong>{r.name}</strong> <span className="muted">@{r.username}</span> quiere ser tu amigo</span>
           <span className="row">
-            <button className="primary" onClick={() => void run(() => api('POST', `friends/${r.id}/accept`))}>Aceptar</button>
-            <button className="quiet" onClick={() => void run(() => api('DELETE', `friends/${r.id}`))}>Ignorar</button>
+            <IconButton icon="check" name={`Aceptar a ${r.name}`} className="primary" onClick={() => void run(() => api('POST', `friends/${r.id}/accept`))} />
+            <IconButton icon="close" name={`Ignorar a ${r.name}`} className="quiet" onClick={() => void run(() => api('DELETE', `friends/${r.id}`))} />
           </span>
         </div>
       ))}
@@ -219,17 +213,17 @@ function Friends({ state }: { state: StateView }) {
         {[...state.friends].sort((a, b) => rank(a) - rank(b)).map((f) => (
           <li key={f.id} data-rank={rank(f)}>
             <div className="row spread">
-              <span><strong>{f.name}</strong> <span className="muted">@{f.username}</span></span>
               <span className="row">
-                {!f.hosts.length && <span className="muted">{f.online ? 'En línea' : 'Desconectado'}</span>}
-                <button aria-label={`Acceso de ${f.name}`} onClick={() => setEditing(f.id)}>Acceso</button>
+                <span className="dot" role="img" data-online={f.online || undefined} aria-label={f.online ? 'En línea' : 'Desconectado'} title={f.online ? 'En línea' : 'Desconectado'} />
+                <span><strong>{f.name}</strong> <span className="muted">@{f.username}</span></span>
+                {f.access.auto && <span className="auto" role="img" aria-label="Entra sin preguntar" title="Entra a tu PC sin preguntar">{ICONS.open}</span>}
               </span>
+              <IconButton icon="settings" name={`Acceso de ${f.name}`} className="quiet" onClick={() => setEditing(f.id)} />
             </div>
-            <p className="muted small">En tu PC: {summary(f.access.perms).toLowerCase()}{f.access.auto && <strong> · entra sin preguntar</strong>}</p>
             {f.hosts.map((h) => (
               <div className="row spread shared" key={h.id}>
                 <span>{h.name} <span className="muted">{[h.platform && PLATFORM_NAMES[h.platform], h.busy ? 'jugando' : 'compartiendo'].filter(Boolean).join(' · ')}</span></span>
-                <button className="primary" onClick={() => go(`/play/${h.id}`)}>Conectar</button>
+                <IconButton icon="play" name={`Conectar con ${h.name}`} className="primary" onClick={() => go(`/play/${h.id}`)} />
               </div>
             ))}
           </li>
@@ -239,12 +233,12 @@ function Friends({ state }: { state: StateView }) {
       {edited && <FriendAccess key={edited.id} friend={edited} onClose={() => setEditing(undefined)} />}
       <form className="row add" onSubmit={add}>
         <input name="username" placeholder="Usuario de tu amigo" aria-label="Usuario de tu amigo" autoCapitalize="none" spellCheck={false} required />
-        <button disabled={busy}>Agregar</button>
+        <IconButton icon="add" name="Agregar amigo" className="quiet" type="submit" disabled={busy} />
       </form>
       <ErrorText>{error}</ErrorText>
       {sent && !error && !state.friends.some((f) => f.username === sent) && <p className="muted" role="status">Solicitud enviada a @{sent}.</p>}
       {state.requests.filter((r) => !r.incoming).map((r) => (
-        <p className="row spread muted" key={r.id}>Esperando respuesta de @{r.username}<button className="quiet" onClick={() => void run(() => api('DELETE', `friends/${r.id}`))}>Cancelar</button></p>
+        <p className="row spread muted" key={r.id}>Esperando respuesta de @{r.username}<IconButton icon="close" name={`Cancelar la solicitud a ${r.username}`} className="quiet" onClick={() => void run(() => api('DELETE', `friends/${r.id}`))} /></p>
       ))}
     </section>
   )
@@ -258,7 +252,10 @@ function FriendAccess({ friend, onClose }: { friend: FriendView; onClose: () => 
   return (
     <Dialog title={`Acceso de ${friend.name}`} onClose={onClose}>
       <p className="muted">Qué puede usar cuando se conecta a cualquiera de tus PC. Si está conectado ahora, el cambio rige de inmediato.</p>
-      <PermToggles label={`Permisos de ${friend.name}`} perms={access.perms} onChange={(perms) => setAccess({ ...access, perms })} />
+      <div className="row wrap">
+        <PermToggles label={`Permisos de ${friend.name}`} perms={access.perms} onChange={(perms) => setAccess({ ...access, perms })} />
+        <span className="muted" role="status">{summary(access.perms)}</span>
+      </div>
       <label className="check"><input type="checkbox" checked={access.auto} onChange={(e) => setAccess({ ...access, auto: e.target.checked })} />Dejarle entrar siempre, sin preguntarme</label>
       {control && <p className="warn">{access.auto
         ? 'Podrá manejar tu PC en cualquier momento mientras compartas, aunque no estés mirando.'

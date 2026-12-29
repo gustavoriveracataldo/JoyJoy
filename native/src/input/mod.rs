@@ -34,28 +34,60 @@ use std::time::{Duration, Instant};
 /// Cada cuánto se revisan la mesa y los mandos.
 pub const TICK: Duration = Duration::from_millis(25);
 
-/// Lo que debe saber la app de este PC: la pantalla de puestos y los números de sus propios mandos.
+/// Cuánto se sigue mostrando en uso después de soltar, para que un toque corto alcance a verse.
+const GLOW: Duration = Duration::from_millis(250);
+
+fn recent(at: Option<Instant>) -> bool {
+    at.is_some_and(|at| at.elapsed() < GLOW)
+}
+
+/// Lo que alguien está usando en este momento y sí llega a este PC. Solo se muestra: no controla nada.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Active {
+    pub gamepad: bool,
+    pub keyboard: bool,
+    pub mouse: bool,
+}
+
+/// Lo que debe saber la app de este PC: la pantalla de puestos y sus propios mandos.
 #[derive(Default)]
 pub struct Watch {
     seen: u64,
     table: bool,
     seats: Vec<u8>,
+    active: Active,
+}
+
+/// Lo que cambió desde la vez anterior.
+#[derive(Default)]
+pub struct News {
+    pub table: Option<Value>,
+    pub seats: Option<Vec<u8>>,
+    pub active: Option<Active>,
 }
 
 impl Watch {
-    /// Avanza la mesa y devuelve lo que cambió desde la vez anterior.
-    pub fn look(&mut self, shared: &Shared) -> (Option<Value>, Option<Vec<u8>>) {
+    /// Avanza la mesa y devuelve lo nuevo.
+    pub fn look(&mut self, shared: &Shared) -> News {
+        let mut news = News::default();
         let mut pads = shared.pads.lock().unwrap();
         pads.tick(Instant::now());
+        let active = Active { gamepad: pads.in_use(LOCAL), ..Default::default() };
+        if active != std::mem::replace(&mut self.active, active) {
+            news.active = Some(active);
+        }
         if pads.version() == self.seen {
-            return (None, None);
+            return news;
         }
         self.seen = pads.version();
         let was = std::mem::replace(&mut self.table, pads.table_open());
+        news.table = (was || self.table).then(|| pads.view(LOCAL));
         let seats: Vec<u8> = pads.seats_of(LOCAL).into_values().collect();
-        let moved = seats != self.seats;
-        self.seats.clone_from(&seats);
-        ((was || self.table).then(|| pads.view(LOCAL)), moved.then_some(seats))
+        if seats != self.seats {
+            self.seats.clone_from(&seats);
+            news.seats = Some(seats);
+        }
+        news
     }
 }
 

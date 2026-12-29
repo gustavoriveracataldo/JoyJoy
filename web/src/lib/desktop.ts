@@ -12,6 +12,8 @@ export interface Desktop {
   hostname: string
   /** `native`: el motor de Linux hace todo. `web`: esta misma página captura y transmite. */
   engine: 'native' | 'web'
+  /** Falso solo en las pruebas: aquí no se comparte al abrir. */
+  autoShare?: boolean
   getDevice(userId: string): Promise<Device | null>
   setDevice(userId: string, device: Device | null): Promise<void>
   startNative(token: string): Promise<void>
@@ -25,11 +27,17 @@ export interface Desktop {
   muted?: AudioApp[]
   /** Apps con el sonido abierto. Las versiones antiguas de la app no lo tienen. */
   audio?(): Promise<Audio>
+  /** Icono de una app, como `data:`. */
+  appIcon?(app: AudioApp): Promise<string | null>
   setMuted?(apps: AudioApp[]): Promise<void>
   /** Sonido del PC sin las apps silenciadas: f32 estéreo intercalado a 48 kHz. */
   startMix?(listener: (pcm: Uint8Array) => void): Promise<void>
   stopMix?(): Promise<void>
-  setSharing(on: boolean): void
+  /** `busy`: hay alguien conectado, así que la pantalla no debe apagarse. */
+  setSharing(on: boolean, busy: boolean): void
+  /** Se abre sola al iniciar sesión en el PC. No está al ejecutarla desde el código fuente. */
+  autostart?: boolean
+  setAutostart?(on: boolean): Promise<void>
   notify(title: string, body: string): void
   changeServer(): void
 }

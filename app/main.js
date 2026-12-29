@@ -1,10 +1,11 @@
 // App de escritorio: la misma en Linux y Windows. Muestra la interfaz que sirve el servidor
 // y le presta lo que un navegador no puede hacer: compartir este PC y aplicar los mandos.
-import { app, BrowserWindow, desktopCapturer, ipcMain, Menu, Notification, powerSaveBlocker, safeStorage, screen, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, desktopCapturer, ipcMain, Menu, net, Notification, powerSaveBlocker, safeStorage, screen, session, shell, Tray } from 'electron'
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
+import { appIcon } from './icons.js'
 import { TableWindows } from './table.js'
 
 const PLATFORM = process.platform === 'win32' ? 'windows' : 'linux'
@@ -28,6 +29,9 @@ let config = { server: '', devices: {}, muted: [] }
 try {
   config = { ...config, ...JSON.parse(readFileSync(configFile, 'utf8')) }
 } catch { /* primera vez */ }
+// El servidor de siempre, para que nadie tenga que escribir la dirección. Una de prueba (túnel o este mismo PC) no se conserva.
+const { url: home } = JSON.parse(readFileSync(join(here, 'server.json'), 'utf8'))
+if (home && (!config.server || /\.trycloudflare\.com$|^http:\/\/localhost/.test(config.server))) config.server = home
 const save = () => writeFileSync(configFile, JSON.stringify(config, null, 2), { mode: 0o600 })
 
 const seal = (text) => safeStorage.isEncryptionAvailable() ? { enc: safeStorage.encryptString(text).toString('base64') } : { raw: text }
@@ -56,10 +60,15 @@ let tray
 let sharing = false
 let quitting = false
 let blocker
+let awake
+let told = false
+let retry
+/** Se abrió sola al encender el PC: queda en la bandeja. */
+const quiet = process.argv.includes('--oculto')
 
-function createWindow() {
+function createWindow(visible = true) {
   win = new BrowserWindow({
-    width: 1180, height: 780, minWidth: 420, minHeight: 480, backgroundColor: '#12161c', autoHideMenuBar: true, icon: join(here, 'icon.png'),
+    width: 1180, height: 780, minWidth: 420, minHeight: 480, show: visible, backgroundColor: '#12161c', autoHideMenuBar: true, icon: join(here, 'icon.png'),
     webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   })
   win.setMenuBarVisibility(false)
@@ -70,22 +79,38 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => {
     if (new URL(url).origin !== config.server) e.preventDefault()
   })
-  win.webContents.on('did-fail-load', (_e, code, _d, _u, isMain) => {
-    if (isMain && code !== -3) void showSetup('No se pudo contactar a ese servidor.')
+  win.webContents.on('did-fail-load', (_e, code, _d, _u, isMain) => isMain && code !== -3 && unreachable())
+  win.webContents.on('did-navigate', (_e, url, status) => {
+    if (url.startsWith('file:')) return
+    clearInterval(retry)
+    // Contestó, pero con una página de error: por ejemplo, de Cloudflare.
+    if (status >= 400) unreachable()
   })
   // Mientras se comparte, cerrar la ventana solo la esconde: la partida continúa.
   win.on('close', (e) => {
     if (sharing && !quitting) {
       e.preventDefault()
       win.hide()
+      if (!told) new Notification({ title: 'JoyJoy sigue compartiendo tu pantalla', body: 'Para cerrarlo del todo, usa Salir en su icono de la bandeja.' }).show()
+      told = true
     }
   })
   win.on('closed', () => {
     win = undefined
+    clearInterval(retry)
     table.stop()
   })
   if (config.server) void win.loadURL(config.server).catch(() => {})
   else void showSetup()
+}
+/** Sigue intentando: al encender el PC, la app puede abrirse antes de que haya internet. */
+function unreachable() {
+  void showSetup('No se pudo contactar a ese servidor. Se sigue intentando.')
+  clearInterval(retry)
+  retry = setInterval(async () => {
+    const ok = await net.fetch(`${config.server}/api/state`).then((r) => r.ok, () => false)
+    if (ok && win?.webContents.getURL().startsWith('file:')) void win.loadURL(config.server).catch(() => {})
+  }, 5000)
 }
 const showSetup = (error = '') => win?.loadFile(join(here, 'setup.html'), { query: { server: config.server, error } })
 function showWindow() {
@@ -257,6 +282,8 @@ handle('native:start', (token) => {
   native.start(['--managed', '--server', config.server, ...extra], { JOYJOY_TOKEN: String(token) })
 })
 handle('native:stop', stopAll)
+/** Pistas para encontrar el icono de cada app. Se quedan aquí: la página solo pide iconos por nombre. */
+const iconHints = new Map()
 handle('audio:get', async () => {
   const [apps, problem] = await new Promise((done) => {
     execFile(bin(mixer), ['--audio-apps'], { timeout: 5000, windowsHide: true }, (error, out, err) => {
@@ -268,8 +295,10 @@ handle('audio:get', async () => {
       }
     })
   })
-  return { apps, problem }
+  for (const { key, icon } of apps) iconHints.set(key, icon)
+  return { apps: apps.map(({ icon, ...a }) => a), problem }
 })
+handle('audio:icon', ({ key, name }) => appIcon({ key: String(key), name: String(name) }, iconHints.get(key)))
 handle('audio:set', (apps) => {
   config.muted = apps.slice(0, 200).map((a) => ({ key: String(a.key).slice(0, 200), name: String(a.name).slice(0, 200) }))
   save()
@@ -294,17 +323,19 @@ listen('input', (message) => {
   if (!input.active) input.start()
   input.write(JSON.stringify(message))
 })
-listen('sharing', (on) => {
+/** Mientras se comparte, el PC no se suspende. La pantalla puede apagarse si no hay nadie conectado. */
+function stayAwake(wanted) {
+  if (wanted === awake) return
+  if (awake) powerSaveBlocker.stop(blocker)
+  if (wanted) blocker = powerSaveBlocker.start(wanted)
+  awake = wanted
+}
+listen('sharing', (on, busy = true) => {
   sharing = !!on
   if (sharing) table.start()
   else table.stop()
-  if (sharing && blocker === undefined) blocker = powerSaveBlocker.start('prevent-display-sleep')
-  if (!sharing && blocker !== undefined) {
-    powerSaveBlocker.stop(blocker)
-    blocker = undefined
-  }
+  stayAwake(sharing ? (busy ? 'prevent-display-sleep' : 'prevent-app-suspension') : undefined)
   tray?.setToolTip(sharing ? 'JoyJoy: compartiendo tu pantalla' : 'JoyJoy')
-  if (!sharing && win && !win.isVisible()) win.show()
 })
 listen('notify', (title, body) => {
   const n = new Notification({ title: String(title).slice(0, 100), body: String(body).slice(0, 200), urgency: 'critical' })
@@ -312,6 +343,24 @@ listen('notify', (title, body) => {
   n.show()
   win?.flashFrame(true)
 })
+/** Abrirse al encender el PC. Solo para la app instalada: desde el código fuente no hay un programa fijo que abrir. */
+const program = PLATFORM === 'windows' ? process.env.PORTABLE_EXECUTABLE_FILE ?? process.execPath : process.env.APPIMAGE
+const autostart = app.isPackaged && program && (PLATFORM === 'windows'
+  ? {
+      get: () => app.getLoginItemSettings({ path: program, args: ['--oculto'] }).openAtLogin,
+      set: (on) => app.setLoginItemSettings({ openAtLogin: on, path: program, args: ['--oculto'] }),
+    }
+  : {
+      file: join(app.getPath('appData'), 'autostart', 'joyjoy.desktop'),
+      get() { return existsSync(this.file) },
+      set(on) {
+        if (!on) return rmSync(this.file, { force: true })
+        mkdirSync(join(this.file, '..'), { recursive: true })
+        writeFileSync(this.file, `[Desktop Entry]\nType=Application\nName=JoyJoy\nExec="${program.replace(/["`$\\]/g, '\\$&')}" --oculto\n`)
+      },
+    })
+handle('autostart', (on) => autostart && autostart.set(on === true))
+
 listen('server:change', () => {
   stopAll()
   void showSetup()
@@ -326,7 +375,7 @@ ipcMain.handle('server:set', (e, text) => {
   void win.loadURL(server).catch(() => {})
   return ''
 })
-ipcMain.on('info', (e) => { e.returnValue = { platform: PLATFORM, muted: config.muted, hostname: hostname().split('.')[0], engine } })
+ipcMain.on('info', (e) => { e.returnValue = { platform: PLATFORM, muted: config.muted, hostname: hostname().split('.')[0], engine, autoShare: process.env.JOYJOY_AUTOSHARE !== 'no', autostart: autostart ? autostart.get() : undefined } })
 
 // ---------------------------------------------------------------- arranque
 const allowed = new Set(['media', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write'])
@@ -354,7 +403,7 @@ function ready() {
   tray.setToolTip('JoyJoy')
   tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Abrir JoyJoy', click: showWindow }, { type: 'separator' }, { label: 'Salir', click: () => app.quit() }]))
   tray.on('click', showWindow)
-  createWindow()
+  createWindow(!quiet || !config.server)
 }
 // Sin `await`: Electron no avisa que está listo hasta que este módulo termina de cargarse.
 void app.whenReady().then(ready)

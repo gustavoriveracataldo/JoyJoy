@@ -6,12 +6,13 @@ import { COMBO_BUTTONS } from '../../../server/src/types.ts'
 const arrow = (turn: number) => <path d="M-9-29a4 4 0 0 1 4-4H5a4 4 0 0 1 4 4v14L0-6l-9-9z" transform={`translate(84 102) rotate(${turn})`} />
 const face = (x: number, y: number) => <circle cx={236 + x} cy={102 + y} r="11.5" />
 const stick = (x: number) => <><circle cx={x} cy="142" r="20" /><circle className="cap" cx={x} cy="142" r="12" /></>
+// Vistos desde arriba: el superior es una píldora y el gatillo, detrás, una lengüeta. Del mismo ancho y centrados con la cruceta y los botones.
+const RIGHT = 'matrix(-1 0 0 1 320 0)'
+const bumper = (side?: string) => <path transform={side} d="M67 37h34a6 6 0 0 1 0 12H67a6 6 0 0 1 0-12z" />
+const trigger = (side?: string) => <path transform={side} d="M65.500 31h37a4.500 4.500 0 0 0 4.500-5l-1.800-10C104 8 97 3 84 3S64 8 62.800 16L61 26a4.500 4.500 0 0 0 4.500 5z" />
 
 const SHAPES: Record<ComboButton, ReactNode> = {
-  LT: <path d="M54 36c0-20 10-30 26-30 14 0 20 8 20 18v12z" />,
-  RT: <path d="M266 36c0-20-10-30-26-30-14 0-20 8-20 18v12z" />,
-  LB: <path d="M44 58c4-10 12-15 24-15h38a7 7 0 0 1 7 7v8z" />,
-  RB: <path d="M276 58c-4-10-12-15-24-15h-38a7 7 0 0 0-7 7v8z" />,
+  LT: trigger(), RT: trigger(RIGHT), LB: bumper(), RB: bumper(RIGHT),
   Arriba: arrow(0), Derecha: arrow(90), Abajo: arrow(180), Izquierda: arrow(270),
   Y: face(0, -24), B: face(24, 0), A: face(0, 24), X: face(-24, 0),
   Select: <rect x="122" y="86" width="20" height="11" rx="5.5" />,

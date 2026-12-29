@@ -1,25 +1,16 @@
-# Servidor completo: HTTPS automático, base de datos y retransmisión TURN.
+# Servidor propio completo: HTTPS automático y retransmisión TURN.
 # Puertos que deben estar abiertos: 80/tcp, 443/tcp, 3478/tcp+udp y 49160-49400/udp.
 services:
   joyjoy:
     build: { context: .., dockerfile: deploy/Containerfile }
     restart: unless-stopped
-    depends_on:
-      db: { condition: service_healthy }
     environment:
-      DATABASE_URL: postgres://joyjoy:${POSTGRES_PASSWORD:?}@db/joyjoy
       TRUST_PROXY: "1"
       STUN_URLS: stun:${DOMAIN:?}:3478
       TURN_URLS: turn:${DOMAIN}:3478?transport=udp,turn:${DOMAIN}:3478?transport=tcp
       TURN_SECRET: ${TURN_SECRET:?}
       REGISTRATION: ${REGISTRATION:-open}
-
-  db:
-    image: docker.io/library/postgres:17-alpine
-    restart: unless-stopped
-    environment: { POSTGRES_USER: joyjoy, POSTGRES_DB: joyjoy, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
-    volumes: ["db:/var/lib/postgresql/data"]
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -U joyjoy"], interval: 3s, retries: 20 }
+    volumes: ["data:/data"]
 
   caddy:
     image: docker.io/library/caddy:2-alpine
@@ -52,4 +43,4 @@ services:
       - --denied-peer-ip=172.16.0.0-172.31.255.255
       - --denied-peer-ip=192.168.0.0-192.168.255.255
 
-volumes: { db: {}, caddy: {} }
+volumes: { data: {}, caddy: {} }

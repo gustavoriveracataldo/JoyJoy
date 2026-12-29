@@ -7,19 +7,18 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "node src/main.ts",
-    "test": "node --test test/*.test.ts",
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "test:cloudflare": "RUNTIME=cloudflare npm test",
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.6.4",
-    "pg": "^8.23.1",
     "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
   }
 }

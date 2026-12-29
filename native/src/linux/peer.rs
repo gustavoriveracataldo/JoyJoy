@@ -7,7 +7,7 @@
 use super::abr::{Abr, Report};
 use super::codec::Codec;
 use super::stream::{Stream, Viewer};
-use crate::input::{Guest, Perms, Shared, TICK};
+use crate::input::{Active, Guest, Perms, Shared, TICK};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as PcState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::rtcp::payload_feedbacks::{full_intra_request::FullIntraRequest, picture_loss_indication::PictureLossIndication};
@@ -48,6 +49,7 @@ pub enum Event {
     Connected(String),
     Closed(String),
     Slots(String),
+    Active(String, Active),
 }
 pub type Events = mpsc::UnboundedSender<Event>;
 
@@ -110,7 +112,10 @@ async fn connection(ice: Vec<IceServer>, video: Codec) -> Result<Arc<RTCPeerConn
     settings.set_ice_timeouts(Some(Duration::from_secs(4)), Some(Duration::from_secs(10)), Some(Duration::from_secs(1)));
     let api = APIBuilder::new().with_media_engine(media).with_interceptor_registry(registry).with_setting_engine(settings).build();
     let ice_servers = ice.into_iter().map(|s| RTCIceServer { urls: s.urls, username: s.username, credential: s.credential }).collect();
-    Ok(Arc::new(api.new_peer_connection(RTCConfiguration { ice_servers, ..Default::default() }).await?))
+    // Para probar el repetidor: en la misma red siempre gana el camino directo.
+    let only_relay = std::env::var_os("JOYJOY_ONLY_RELAY").is_some();
+    let ice_transport_policy = if only_relay { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::All };
+    Ok(Arc::new(api.new_peer_connection(RTCConfiguration { ice_servers, ice_transport_policy, ..Default::default() }).await?))
 }
 
 impl Peer {
@@ -210,8 +215,15 @@ impl Peer {
                     let start = Instant::now();
                     loop {
                         tokio::time::sleep(TICK).await;
-                        if guest.lock().unwrap().tick() {
+                        let (moved, active) = {
+                            let mut guest = guest.lock().unwrap();
+                            (guest.tick(), guest.activity())
+                        };
+                        if moved {
                             let _ = events.send(Event::Slots(id.clone()));
+                        }
+                        if let Some(active) = active {
+                            let _ = events.send(Event::Active(id.clone(), active));
                         }
                         if !connected.load(Ordering::Relaxed) && start.elapsed() > CONNECT_TIMEOUT {
                             let _ = events.send(Event::Closed(id));

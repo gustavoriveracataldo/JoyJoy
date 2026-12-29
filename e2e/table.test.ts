@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { Lab, login, PAD, screenshot, until, waitVideo, Watch, WINDOWS } from './lib.ts'
+import { connect, Lab, letIn, login, PAD, screenshot, until, waitVideo, Watch, WINDOWS } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -37,8 +37,8 @@ test('dos personas se cambian los controles con una combinación de botones', { 
   await gus.getByRole('button', { name: 'Compartir pantalla' }).click()
   await p1.see('ready 045e:028e')
   await gus.getByText('abre el juego después de compartir').waitFor()
-  await derek.getByRole('button', { name: 'Conectar', exact: true }).click()
-  await gus.getByRole('button', { name: /^Jugar/ }).click()
+  await connect(derek)
+  await letIn(gus, 'Derek')
   await waitVideo(derek)
   await derek.evaluate(() => (window as any).__plug(0))
   await p2.see('ready 045e:028e')
@@ -107,7 +107,7 @@ test('dos personas se cambian los controles con una combinación de botones', { 
     await gus.getByRole('button', { name: 'Ajustes' }).click()
     await gus.getByRole('tab', { name: 'Mandos' }).click()
     await gus.screenshot(to('ajustes'))
-    await gus.getByRole('button', { name: 'Cerrar' }).click()
+    await gus.getByRole('button', { name: 'Cerrar', exact: true }).click()
   }
   // La vibración también cambia de manos.
   p1.command('rumble')
@@ -159,9 +159,8 @@ test('dos amigos se cambian de puesto en el PC de otro', { timeout: 70_000 }, as
   for (const [i, name] of ['ana', 'beto'].entries()) {
     const page = await lab.page(name)
     await login(page, lab.url, name)
-    await page.getByRole('button', { name: 'Conectar', exact: true }).click()
-    await gus.getByText(`${name} quiere entrar`).waitFor()
-    await gus.getByRole('button', { name: /^Jugar/ }).click()
+    await connect(page)
+      await letIn(gus, name)
     await waitVideo(page)
     const pad = new Watch(lab, WINDOWS ? String(i) : `${PAD} ${i + 2}`)
     await page.evaluate(() => (window as any).__plug(0))

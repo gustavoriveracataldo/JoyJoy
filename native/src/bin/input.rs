@@ -52,12 +52,16 @@ fn main() -> anyhow::Result<()> {
             let mut watch = Watch::default();
             loop {
                 std::thread::sleep(TICK);
-                let (table, seats) = watch.look(&shared);
-                table.into_iter().for_each(emit);
-                seats.into_iter().for_each(|seats| emit(json!({"t": "seats", "seats": seats})));
+                let news = watch.look(&shared);
+                news.table.into_iter().for_each(emit);
+                news.seats.into_iter().for_each(|seats| emit(json!({"t": "seats", "seats": seats})));
+                news.active.into_iter().for_each(|on| emit(json!({"t": "active", "on": on})));
                 for (peer, guest) in guests.lock().unwrap().iter_mut() {
                     if guest.tick() {
                         emit(json!({"t": "slots", "peer": peer, "slots": guest.slots()}));
+                    }
+                    if let Some(on) = guest.activity() {
+                        emit(json!({"t": "active", "peer": peer, "on": on}));
                     }
                 }
             }

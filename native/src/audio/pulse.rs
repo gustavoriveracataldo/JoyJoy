@@ -25,6 +25,14 @@ struct Server {
     mainloop: Mainloop,
 }
 
+/// Steam anota en cada juego su número, también en los que corren con Proton, y guarda su icono con ese nombre.
+fn steam_icon(pid: &str) -> Option<String> {
+    let env = std::fs::read(format!("/proc/{}/environ", pid.parse::<u32>().ok()?)).ok()?;
+    let id = env.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"SteamAppId="))?;
+    let id: u32 = std::str::from_utf8(id).ok()?.parse().ok()?;
+    (id > 0).then(|| format!("steam_icon_{id}"))
+}
+
 type Found = Rc<RefCell<Option<Vec<(u32, App)>>>>;
 
 impl Server {
@@ -66,7 +74,12 @@ impl Server {
                 let internal = prop("node.link-group").is_some()
                     || i.driver.as_ref().is_some_and(|d| d.contains("module-loopback") || d.contains("module-combine"));
                 let app = App::new(prop("application.process.binary").as_deref(), prop("application.name").as_deref(), !i.corked);
-                if let (false, Some(app)) = (internal, app) {
+                if let (false, Some(mut app)) = (internal, app) {
+                    let flatpak = prop("pipewire.access.portal.app_id");
+                    // Dentro de un Flatpak el número de proceso es otro.
+                    let game = prop("application.process.id").filter(|_| flatpak.is_none()).and_then(|pid| steam_icon(&pid));
+                    let known = [flatpak, game, prop("application.icon_name"), prop("application.id")];
+                    app.icon = known.into_iter().flatten().filter(|n| !n.is_empty()).collect();
                     apps.push((i.index, app));
                 }
             }

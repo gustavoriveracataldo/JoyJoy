@@ -27,11 +27,13 @@ pub struct Settings {
     pub combo: u32,
     /// Los mandos de este PC también cambian de puesto.
     pub own_pad: bool,
+    /// Compartir apenas se abre la app.
+    pub auto_share: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fps: 60, max_kbps: 20_000, max_height: 0, codec: Codec::H264, combo: combo::DEFAULT, own_pad: true }
+        Settings { fps: 60, max_kbps: 20_000, max_height: 0, codec: Codec::H264, combo: combo::DEFAULT, own_pad: true, auto_share: false }
     }
 }
 

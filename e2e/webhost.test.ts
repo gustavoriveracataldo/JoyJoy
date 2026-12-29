@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import type { Page } from 'playwright-core'
-import { BIN, Lab, login, PAD, sample, tone, waitVideo, Watch } from './lib.ts'
+import { BIN, connect, Lab, lights, login, PAD, sample, tone, waitVideo, Watch } from './lib.ts'
 
 const lab = new Lab()
 after(() => lab.close())
@@ -34,7 +34,7 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
       const w = window as any
       let device: unknown = null
       w.joyjoy = {
-        platform: 'windows', hostname: 'PC-ANA', engine: 'web',
+        platform: 'windows', hostname: 'PC-ANA', engine: 'web', autoShare: localStorage.getItem('prueba') === 'auto',
         getDevice: async () => device, setDevice: async (_u: string, d: unknown) => { device = d },
         startNative: async () => {}, stopNative: async () => {}, setSharing() {}, notify() {}, changeServer() {},
         screens: async () => [{ id: 'a', name: 'Pantalla 1', thumb: '' }, { id: 'b', name: 'Pantalla 2', thumb: '' }],
@@ -70,10 +70,14 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
 
   const beto = await lab.page('beto')
   await login(beto, lab.url, 'beto')
-  await beto.getByRole('button', { name: 'Conectar', exact: true }).click()
-  await ana.getByText('Beto quiere entrar').waitFor()
-  await ana.getByLabel('Dejarle entrar siempre').check()
-  await ana.getByRole('button', { name: /^Control total/ }).click()
+  await connect(beto)
+  // Mientras espera, Ana cambia lo que puede usar y lo deja entrar siempre: entra al guardar.
+  await ana.getByRole('button', { name: 'Aceptar a Beto' }).waitFor()
+  const access = ana.getByRole('dialog', { name: 'Acceso de Beto' })
+  await ana.getByRole('button', { name: 'Acceso de Beto' }).click()
+  for (const name of ['Teclado', 'Mouse']) await access.getByRole('switch', { name }).click()
+  await access.getByLabel('Dejarle entrar siempre').check()
+  await access.getByRole('button', { name: 'Guardar' }).click()
   await waitVideo(beto)
   const [left, right] = await sample(beto, [[0.25, 0.3], [0.75, 0.3]])
   console.log('# colores:', JSON.stringify([left, right]))
@@ -87,8 +91,10 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
   await ana.locator('.couch .seat', { hasText: 'P2' }).waitFor()
   await beto.evaluate(() => (window as any).__press(0, 3, 1))
   await pad.see('1 308 1') // botón Y
+  await lights(ana, 'Beto', 'Mando', true)
   await beto.evaluate(() => (window as any).__press(0, 3, 0))
   await pad.see('1 308 0')
+  await lights(ana, 'Beto', 'Mando', false)
 
   await beto.keyboard.press('KeyW')
   await ana.waitForTimeout(300)
@@ -109,6 +115,12 @@ test('Windows comparte con un amigo de la lista: video, sonido, mando y confianz
   // Es de confianza: al volver entra sin que Ana tenga que aceptar.
   await beto.getByRole('button', { name: 'Menú de JoyJoy' }).click()
   await beto.getByRole('button', { name: 'Salir' }).click()
-  await beto.getByRole('button', { name: 'Conectar', exact: true }).click()
+  await connect(beto)
   await waitVideo(beto)
+
+  // Al volver a abrir la app comparte sola, con la última pantalla elegida y sin preguntar.
+  await ana.evaluate(() => localStorage.setItem('prueba', 'auto'))
+  await ana.reload()
+  await ana.getByRole('button', { name: 'Dejar de compartir' }).waitFor()
+  assert.equal(await ana.evaluate(() => (window as any).__source), 'b')
 })

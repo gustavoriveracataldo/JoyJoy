@@ -14,15 +14,15 @@ fn ancestors(all: &Processes, pid: u32) -> impl Iterator<Item = u32> {
     std::iter::successors(all.get(&pid).map(|p| p.parent), |pid| all.get(pid).map(|p| p.parent)).take(32)
 }
 
-/// App a la que pertenece un proceso. Las ventanas web incrustadas son de quien las abrió.
-pub fn owner(all: &Processes, pid: u32) -> Option<&str> {
+/// App a la que pertenece un proceso: su número y su nombre. Las ventanas web incrustadas son de quien las abrió.
+pub fn owner(all: &Processes, pid: u32) -> Option<(u32, &str)> {
     const EMBEDDED: &str = "msedgewebview2";
-    std::iter::once(pid).chain(ancestors(all, pid)).filter_map(|p| all.get(&p)).map(|p| p.key.as_str()).find(|k| *k != EMBEDDED)
+    std::iter::once(pid).chain(ancestors(all, pid)).filter_map(|p| Some((p, all.get(&p)?.key.as_str()))).find(|(_, k)| *k != EMBEDDED)
 }
 
 /// Procesos que hay que capturar de entre los que tienen sonido.
 pub fn choose(all: &Processes, sounding: &[u32], silenced: impl Fn(&str) -> bool) -> HashSet<u32> {
-    let silenced = |pid: u32| owner(all, pid).is_none_or(&silenced);
+    let silenced = |pid: u32| owner(all, pid).is_none_or(|(_, key)| silenced(key));
     // Quien tenga por debajo una app silenciada no se puede capturar sin ella.
     let tainted: HashSet<u32> = all.keys().filter(|p| silenced(**p)).flat_map(|p| ancestors(all, *p)).collect();
     let wanted: HashSet<u32> = sounding.iter().copied().filter(|p| !silenced(*p) && !tainted.contains(p)).collect();

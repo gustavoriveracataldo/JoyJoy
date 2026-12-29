@@ -6,6 +6,9 @@ export interface Perms { audio: boolean; gamepad: boolean; keyboard: boolean; mo
 export const DEFAULT_PERMS: Perms = { audio: true, gamepad: true, keyboard: false, mouse: false }
 export const FULL_PERMS: Perms = { audio: true, gamepad: true, keyboard: true, mouse: true }
 
+/** Lo que alguien está usando en este momento y sí llega al PC que comparte. */
+export type Active = Omit<Perms, 'audio'>
+
 /** Lo que se le permite a un amigo. Con `auto` entra sin pedir aprobación. */
 export interface Access { perms: Perms; auto: boolean }
 export const DEFAULT_ACCESS: Access = { perms: DEFAULT_PERMS, auto: false }
@@ -28,9 +31,11 @@ export interface HostSettings {
   combo: number
   /** El mando de quien está en el PC también cambia de puesto (solo Linux). */
   ownPad: boolean
+  /** Compartir apenas se abre la app en ese PC. */
+  autoShare: boolean
 }
 export const DEFAULT_SETTINGS: HostSettings = {
-  fps: 60, maxKbps: 20_000, maxHeight: 0, codec: 'h264', combo: COMBO_BUTTONS.LB | COMBO_BUTTONS.RB | COMBO_BUTTONS.Select, ownPad: true,
+  fps: 60, maxKbps: 20_000, maxHeight: 0, codec: 'h264', combo: COMBO_BUTTONS.LB | COMBO_BUTTONS.RB | COMBO_BUTTONS.Select, ownPad: true, autoShare: true,
 }
 
 export interface Identity { key: string; name: string; userId?: string }
@@ -62,18 +67,6 @@ export interface StateView {
   requests: { id: string; username: string; name: string; incoming: boolean }[]
 }
 
-export interface Config {
-  port: number
-  databaseUrl?: string
-  dataDir?: string
-  webDir?: string
-  stunUrls: string[]
-  turnUrls: string[]
-  turnSecret?: string
-  trustProxy: boolean
-  registrationOpen: boolean
-}
-
 const clamp = (v: unknown, lo: number, hi: number, dflt: number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : dflt
 
@@ -82,6 +75,10 @@ export function cleanPerms(v: unknown, dflt: Perms = DEFAULT_PERMS): Perms {
   const o = (v ?? {}) as Record<string, unknown>
   const pick = (k: keyof Perms) => (typeof o[k] === 'boolean' ? (o[k] as boolean) : dflt[k])
   return { audio: pick('audio'), gamepad: pick('gamepad'), keyboard: pick('keyboard'), mouse: pick('mouse') }
+}
+export function cleanActive(v: unknown): Active {
+  const o = (v ?? {}) as Record<string, unknown>
+  return { gamepad: o.gamepad === true, keyboard: o.keyboard === true, mouse: o.mouse === true }
 }
 export function cleanSettings(v: unknown, base: HostSettings = DEFAULT_SETTINGS): HostSettings {
   const o = (v ?? {}) as Record<string, unknown>
@@ -92,6 +89,7 @@ export function cleanSettings(v: unknown, base: HostSettings = DEFAULT_SETTINGS)
     codec: CODECS.find((c) => c === o.codec) ?? base.codec,
     combo: cleanCombo(o.combo) || base.combo,
     ownPad: typeof o.ownPad === 'boolean' ? o.ownPad : base.ownPad,
+    autoShare: typeof o.autoShare === 'boolean' ? o.autoShare : base.autoShare,
   }
 }
 /** Al menos dos botones, para que no se abra jugando. */

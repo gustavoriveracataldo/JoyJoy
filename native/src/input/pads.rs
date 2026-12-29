@@ -3,7 +3,7 @@
 //! Para el juego los mandos virtuales («puestos») no cambian. Cambiar de puesto es cambiar quién los maneja,
 //! como pasarse los controles en persona. Mientras la mesa está abierta, el juego ve todos los mandos quietos.
 
-use super::{PadState, Rumble, RumbleSink, backend, button};
+use super::{PadState, Rumble, RumbleSink, backend, button, recent};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,6 +56,7 @@ struct Player {
     out: RumbleOut,
     seat: u8,
     raw: PadState,
+    used: Option<Instant>,
     gone: Option<Instant>,
     /// Al cerrar la mesa se espera a que suelte los botones: el que confirmó no debe llegar al juego.
     muted: bool,
@@ -95,6 +96,11 @@ impl Default for Pads {
 
 fn at_rest(s: &PadState) -> bool {
     s.buttons == 0 && s.lt < 40 && s.rt < 40
+}
+
+/// Un stick gastado no vuelve justo al centro: solo cuenta si se mueve en serio.
+fn touched(s: &PadState) -> bool {
+    !at_rest(s) || [s.lx, s.ly, s.rx, s.ry].iter().any(|v| v.unsigned_abs() > 8_000)
 }
 
 /// Hacia dónde apunta la cruceta o el stick izquierdo. Al volver al centro exige bajar más, para no rebotar.
@@ -170,6 +176,7 @@ impl Pads {
             out,
             seat: number,
             raw: PadState::default(),
+            used: None,
             gone: None,
             muted: false,
             combo_since: None,
@@ -216,10 +223,18 @@ impl Pads {
         self.players.iter().filter(|p| p.owner == owner && p.gone.is_none()).map(|p| (p.index, p.seat)).collect()
     }
 
+    /// Si alguien está presionando o moviendo algo en alguno de sus mandos.
+    pub fn in_use(&self, owner: &str) -> bool {
+        self.players.iter().any(|p| p.owner == owner && p.gone.is_none() && (touched(&p.raw) || recent(p.used)))
+    }
+
     /// Estado nuevo de un mando: va al juego o, si la mesa está abierta, mueve su ficha.
     pub fn apply(&mut self, owner: &str, index: u8, state: PadState) {
         let Some(i) = self.players.iter().position(|p| p.owner == owner && p.index == index) else { return };
         let before = std::mem::replace(&mut self.players[i].raw, state);
+        if touched(&state) {
+            self.players[i].used = Some(Instant::now());
+        }
         if self.check_combo(i, Instant::now()) {
             return;
         }
@@ -567,6 +582,26 @@ mod tests {
         p.release_all("beto");
         p.set_table("ana", Some(true));
         assert!(!p.table_open(), "sin mandos no hay nada que cambiar");
+    }
+
+    #[test]
+    fn se_nota_quien_esta_presionando() {
+        let mut p = table(&["ana", "beto"]);
+        // Un stick gastado, que descansa algo corrido, no es alguien jugando.
+        p.apply("ana", 0, PadState { lx: 3000, ..Default::default() });
+        assert!(!p.in_use("ana"));
+        hold(&mut p, "ana", button::A);
+        assert!(p.in_use("ana") && !p.in_use("beto"));
+        // Un toque corto alcanza a verse.
+        hold(&mut p, "ana", 0);
+        assert!(p.in_use("ana"));
+        std::thread::sleep(super::super::GLOW);
+        assert!(!p.in_use("ana"));
+        p.apply("beto", 0, PadState { ry: -20_000, ..Default::default() });
+        std::thread::sleep(super::super::GLOW);
+        assert!(p.in_use("beto"));
+        p.release("beto", 0, true);
+        assert!(!p.in_use("beto"));
     }
 
     #[test]

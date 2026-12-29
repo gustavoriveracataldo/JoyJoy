@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +27,7 @@ export class Lab {
     this.#children.push(child)
     return child
   }
+  /** Con RUNTIME=cloudflare corre en el mismo motor que usa Cloudflare. */
   async server() {
     const port = await new Promise<number>((ok) => {
       const s = createServer().listen(0, '127.0.0.1', () => {
@@ -36,10 +37,17 @@ export class Lab {
     })
     this.url = `http://localhost:${port}`
     // Sin STUN: las pruebas no dependen de internet.
-    this.spawn(process.execPath, [join(root, 'server/src/main.ts')], {
-      PORT: String(port), DATA_DIR: join(this.dir, 'data'), WEB_DIR: process.env.WEB_DIR ?? join(root, 'web/dist'), STUN_URLS: '',
-    })
-    await until(() => fetch(`${this.url}/api/state`).then((r) => r.ok, () => false), 'servidor')
+    const env: Record<string, string> = { STUN_URLS: '', REGISTRATION: 'open' }
+    const web = process.env.WEB_DIR ?? join(root, 'web/dist')
+    if (process.env.RUNTIME === 'cloudflare') {
+      const vars = join(this.dir, 'env')
+      writeFileSync(vars, Object.entries(env).map(([k, v]) => `${k}="${v}"\n`).join(''))
+      this.spawn(process.execPath, [join(root, 'server/node_modules/wrangler/bin/wrangler.js'), 'dev', '--cwd', join(root, 'server'), '--assets', web, '--ip', '127.0.0.1', '--port', String(port),
+        '--inspector-port', '0', '--persist-to', join(this.dir, 'data'), '--env-file', vars, '--show-interactive-dev-session=false', '--log-level', 'error'], { WRANGLER_SEND_METRICS: 'false', CI: '1' })
+    } else {
+      this.spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'server/src/main.ts')], { ...env, PORT: String(port), DATA_DIR: join(this.dir, 'data'), WEB_DIR: web })
+    }
+    await until(() => fetch(`${this.url}/api/state`).then((r) => r.ok, () => false), 'servidor', 40_000)
   }
   /** Llama a la API y devuelve también la cookie de sesión. */
   async api(method: string, path: string, body: unknown, cookie = '') {
@@ -56,11 +64,11 @@ export class Lab {
     await this.#browser.evaluate((_e, name) => (globalThis as any).openWindow(name), name)
     return this.#prepare(await opened, name, init)
   }
-  async app(name: string, engine: 'native' | 'web', source: 'source' | 'video' = 'source'): Promise<Page> {
+  async app(name: string, engine: 'native' | 'web', source: 'source' | 'video' = 'source', autoShare = false): Promise<Page> {
     const app = await _electron.launch({
       // JOYJOY_APP permite probar la app ya empaquetada en vez del código fuente.
       executablePath: process.env.JOYJOY_APP ?? electronPath, args: process.env.JOYJOY_APP ? flags : [...flags, join(root, 'app')],
-      env: { ...process.env, JOYJOY_PROFILE: join(this.dir, name), JOYJOY_SERVER: this.url, JOYJOY_TEST_SOURCE: source, JOYJOY_ENGINE: engine } as Record<string, string>,
+      env: { ...process.env, JOYJOY_PROFILE: join(this.dir, name), JOYJOY_SERVER: this.url, JOYJOY_TEST_SOURCE: source, JOYJOY_ENGINE: engine, JOYJOY_AUTOSHARE: autoShare ? 'si' : 'no' } as Record<string, string>,
     })
     this.#apps.push(app)
     return this.#prepare(await app.firstWindow(), name)
@@ -119,6 +127,16 @@ export async function login(page: Page, url: string, username: string) {
   await page.getByLabel('Contraseña').fill('contraseña-larga')
   await page.getByRole('button', { name: 'Entrar' }).click()
   await page.getByRole('heading', { name: 'Amigos' }).waitFor()
+}
+
+/** Acepta a quien espera en la sección de amigos. */
+export const letIn = (host: Page, name: string) => host.locator('[aria-labelledby=friends]').getByRole('button', { name: `Aceptar a ${name}`, exact: true }).click()
+export const connect = (guest: Page) => guest.getByRole('button', { name: /^Conectar con / }).click()
+
+/** El icono de un permiso se enciende mientras esa persona lo usa, y se apaga al soltar. */
+export async function lights(host: Page, guest: string, name: string, on: boolean) {
+  const icon = host.getByRole('group', { name: `Permisos de ${guest}` }).getByRole('switch', { name })
+  await until(async () => ((await icon.getAttribute('data-active')) !== null) === on, `${name} de ${guest} ${on ? 'encendido' : 'apagado'}`, 3000)
 }
 
 export async function waitVideo(page: Page) {

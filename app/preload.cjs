@@ -17,6 +17,7 @@ if (location.protocol === 'file:') {
       ipcRenderer.on('input', (_e, message) => listener(message))
     },
     audio: () => ipcRenderer.invoke('audio:get'),
+    appIcon: (which) => ipcRenderer.invoke('audio:icon', which),
     setMuted: (apps) => ipcRenderer.invoke('audio:set', apps),
     startMix: (listener) => {
       ipcRenderer.removeAllListeners('mix')
@@ -27,7 +28,8 @@ if (location.protocol === 'file:') {
       ipcRenderer.removeAllListeners('mix')
       return ipcRenderer.invoke('mix:stop')
     },
-    setSharing: (on) => ipcRenderer.send('sharing', on),
+    setSharing: (on, busy) => ipcRenderer.send('sharing', on, busy),
+    setAutostart: (on) => ipcRenderer.invoke('autostart', on),
     notify: (title, body) => ipcRenderer.send('notify', title, body),
     changeServer: () => ipcRenderer.send('server:change'),
   })

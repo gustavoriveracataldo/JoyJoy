@@ -1,6 +1,6 @@
 //! Un amigo conectado: valida sus mensajes contra sus permisos y los aplica.
 
-use super::{PadState, Pads, Perms, Rumble, backend::Desk, keymap, pads::RumbleOut, parse_pad};
+use super::{Active, PadState, Pads, Perms, Rumble, backend::Desk, keymap, pads::RumbleOut, parse_pad, recent};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -36,6 +36,10 @@ pub struct Guest {
     last: HashMap<u8, (u16, Instant, PadState)>,
     keys: HashSet<&'static keymap::Key>,
     buttons: HashSet<u8>,
+    /// Última vez que llegó algo de su teclado y de su mouse.
+    typed: Option<Instant>,
+    pointed: Option<Instant>,
+    active: Active,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +78,9 @@ impl Guest {
             last: HashMap::new(),
             keys: HashSet::new(),
             buttons: HashSet::new(),
+            typed: None,
+            pointed: None,
+            active: Active::default(),
         };
         guest.prepare_desk();
         guest
@@ -199,6 +206,11 @@ impl Guest {
         let mut desk = self.shared.desk.lock().unwrap();
         let Some(desk) = desk.as_mut() else { return };
         match msg {
+            Input::Key { .. } if self.perms.keyboard => self.typed = Some(Instant::now()),
+            Input::Button { .. } | Input::Move { .. } | Input::Wheel { .. } if self.perms.mouse => self.pointed = Some(Instant::now()),
+            _ => {}
+        }
+        match msg {
             Input::Key { c, d } if self.perms.keyboard => {
                 let Some(key) = keymap::find(&c) else { return };
                 if d { self.keys.insert(key) } else { self.keys.remove(key) };
@@ -235,6 +247,16 @@ impl Guest {
             }
         }
         self.sync()
+    }
+
+    /// Lo que está usando ahora, si cambió desde la última vez que se preguntó.
+    pub fn activity(&mut self) -> Option<Active> {
+        let active = Active {
+            gamepad: self.shared.pads.lock().unwrap().in_use(&self.identity),
+            keyboard: !self.keys.is_empty() || recent(self.typed),
+            mouse: !self.buttons.is_empty() || recent(self.pointed),
+        };
+        (active != std::mem::replace(&mut self.active, active)).then_some(active)
     }
 
     /// Fin de la sesión. Con `forget` no se guarda el puesto.

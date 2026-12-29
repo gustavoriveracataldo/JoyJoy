@@ -8,6 +8,7 @@
   --muted: #a3b0bf;
   --joy: #ffd23f;
   --coral: #ff7d6b;
+  --live: #58e0a4;
   font: 16px/1.5 'Figtree Variable', system-ui, sans-serif;
   color: var(--text);
   background: var(--ink);
@@ -42,7 +43,7 @@ button:active { transform: scale(0.98); }
 button:disabled { opacity: 0.6; cursor: default; }
 button.primary { background: var(--joy); color: var(--ink); }
 button.primary:hover { background: #ffdd6b; }
-button.big { font-size: 1.1rem; padding: 0.8rem 1.6rem; }
+button.icon { display: inline-grid; place-items: center; flex: none; width: 2.75rem; padding: 0; }
 button.danger { background: var(--coral); color: var(--ink); }
 button.danger:hover { background: #ff9788; }
 button.quiet { background: none; color: var(--muted); padding-inline: 0.6rem; }
@@ -85,19 +86,52 @@ label.check { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75r
   background: var(--seat, var(--raised)); color: var(--ink); font-variant-numeric: tabular-nums;
 }
 .seat.empty { color: var(--muted); }
-.perms { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.75rem, 1fr)); gap: 0.4rem; flex-basis: 100%; }
-.perms button { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.7rem; font-size: 0.95rem; background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
-.perms button[aria-checked='true'] { background: var(--raised); color: var(--text); box-shadow: none; }
-.perms i { margin-left: auto; width: 2rem; height: 1.15rem; border-radius: 99px; background: var(--line); position: relative; transition: background 0.12s; }
-.perms i::after { content: ''; position: absolute; inset: 0.15rem auto 0.15rem 0.15rem; width: 0.85rem; border-radius: 50%; background: var(--muted); transition: translate 0.12s; }
-.perms [aria-checked='true'] i { background: var(--joy); }
-.perms [aria-checked='true'] i::after { translate: 0.85rem 0; background: var(--ink); }
-dialog .perms { grid-template-columns: 1fr 1fr; }
+/* Botones de solo icono, sin caja: las filas quedan alineadas en columnas. */
+.tools { display: flex; flex-wrap: wrap; align-items: center; margin: 0 -0.6rem 0 auto; }
+.tools button.icon { background: none; color: var(--muted); }
+.tools button.icon:hover { background: var(--raised); color: var(--text); }
+.tools button.icon.kick { color: var(--coral); }
+.tools button.icon.primary { background: var(--joy); color: var(--ink); }
+.tools > button.primary { margin-inline: 0.6rem; }
+.tools > .error { order: 1; flex-basis: 100%; }
+/* El mando propio va en la misma columna que el de los amigos. */
+.tools.own { padding-right: calc(3 * 2.75rem); }
+.perms { display: flex; }
+.perms button, .light { --behind: var(--surface); position: relative; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; min-height: 0; padding: 0; transition: background 0.12s, color 0.12s; }
+.perms button { background: none; }
+.perms button:hover { --behind: var(--raised); background: var(--raised); }
+.perms button[aria-checked='false'] { color: #6b7a8c; }
+/* La raya lleva un borde del color del fondo, para que se lea sobre el dibujo. */
+.perms button[aria-checked='false']::after {
+  content: ''; position: absolute; width: 1.9rem; height: 0.15rem; border-radius: 99px; rotate: 45deg; background: var(--coral); box-shadow: 0 0 0 0.12rem var(--behind);
+}
+.light { color: var(--text); }
+.perms button[data-active], .light[data-active] { color: var(--live); }
+.perms button[data-active] svg, .light[data-active] svg { stroke-width: 2.6; }
+.tip { position: relative; }
+.tip p {
+  position: absolute; z-index: 1; top: calc(100% + 0.35rem); left: 50%; translate: -50% 0; width: 15rem; padding: 0.6rem 0.8rem; border-radius: 12px; cursor: pointer;
+  background: var(--text); color: var(--ink); font-size: 0.9rem; font-weight: 550; line-height: 1.35; box-shadow: 0 0.4rem 1.5rem rgb(0 0 0 / 0.45);
+}
+.tip p::before { content: ''; position: absolute; bottom: 100%; left: calc(50% - 0.4rem); border: 0.4rem solid transparent; border-top: 0; border-bottom-color: var(--text); }
+.apps { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
+.apps button { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.7rem; font-size: 0.95rem; }
+.apps button[aria-checked='false'] { background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+.apps button[aria-checked='false'] .app-icon { filter: grayscale(1); opacity: 0.55; }
+.app-icon { flex: none; width: 1.75rem; height: 1.75rem; object-fit: contain; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.apps i { flex: none; margin-left: auto; width: 2rem; height: 1.15rem; border-radius: 99px; background: var(--line); position: relative; transition: background 0.12s; }
+.apps i::after { content: ''; position: absolute; inset: 0.15rem auto 0.15rem 0.15rem; width: 0.85rem; border-radius: 50%; background: var(--muted); transition: translate 0.12s; }
+.apps [aria-checked='true'] i { background: var(--joy); }
+.apps [aria-checked='true'] i::after { translate: 0.85rem 0; background: var(--ink); }
+.speed { display: grid; gap: 0.8rem; padding: 1rem; border-radius: 16px; background: var(--ink); }
+.mbps { font-size: 1.75rem; line-height: 1; font-weight: 800; font-variant-numeric: tabular-nums; }
+.mbps small { font-size: 0.95rem; font-weight: 600; color: var(--muted); }
+.speed label { white-space: nowrap; }
+.save { position: sticky; bottom: 0; margin-bottom: -1.4rem; padding-block: 0.6rem 1.4rem; background: var(--surface); }
 fieldset { border: 0; padding: 0; min-width: 0; }
 legend { padding: 0; font-weight: 600; }
 .sound { display: grid; gap: 0.6rem; }
 .sound .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sound i { flex: none; }
 .combo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: 0.7rem 1.5rem; align-items: center; }
 .combo > div { display: grid; gap: 0.5rem; }
 .combo > small { grid-column: 1 / -1; }
@@ -112,16 +146,18 @@ legend { padding: 0; font-weight: 600; }
 .kick { color: var(--coral); }
 .small { font-size: 0.9rem; }
 
-.request { background: var(--raised); border-radius: 16px; padding: 1rem; display: grid; gap: 0.8rem; }
-.presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.6rem; }
-.presets button { display: grid; gap: 0.15rem; align-content: start; text-align: left; padding: 0.75rem 0.9rem; background: var(--surface); }
-.presets button.primary { background: var(--joy); }
-.presets span { font-size: 0.875rem; font-weight: 500; line-height: 1.35; }
+.request { padding: 0.75rem 0.75rem 0.75rem 1.1rem; box-shadow: inset 0 0 0 2px var(--joy); }
+.request p { overflow-wrap: anywhere; line-height: 1.35; }
+.request small { display: block; }
 
 .friends { display: grid; gap: 0.25rem; }
 .friends li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
 .friends li:last-child { border-bottom: 0; }
 .friends li[data-rank='2'] strong { color: var(--muted); }
+.dot { flex: none; width: 0.6rem; height: 0.6rem; border-radius: 50%; box-shadow: inset 0 0 0 2px #6b7a8c; }
+.dot[data-online] { background: var(--live); box-shadow: none; }
+.auto { display: grid; color: var(--joy); }
+.auto svg { width: 1.1rem; height: 1.1rem; }
 .shared { margin-top: 0.4rem; padding: 0.6rem 0.6rem 0.6rem 0.9rem; background: var(--surface); border-radius: 14px; }
 .add input { flex: 1; }
 
@@ -164,14 +200,15 @@ dialog::backdrop { background: rgb(6 8 11 / 0.7); }
 .table header { display: grid; gap: 0.5rem; justify-items: center; }
 .table h1 { font-size: clamp(1.75rem, 4.5vh, 3rem); }
 .table header p { font-size: 1.15rem; }
-.seats { width: min(100%, calc(var(--seats) * 26rem)); margin: auto; display: grid; gap: clamp(0.75rem, 3vh, 2rem); }
+/* Todo mide lo mismo haya dos mandos u ocho; solo se achica si no cabe. */
+.seats { width: min(100%, calc(var(--seats) * max(15vw, 9rem))); margin: auto; display: grid; gap: clamp(0.75rem, 3vh, 2rem); }
 .seats ol { display: grid; grid-template-columns: repeat(var(--seats), minmax(0, 1fr)); list-style: none; padding: 0; }
 .seats ol li {
-  font-size: min(calc(33vh - 7vh * var(--rows)), 15rem, calc(48vw / var(--seats))); line-height: 1; font-weight: 850; letter-spacing: -0.05em; font-variant-numeric: tabular-nums;
+  font-size: min(max(6vw, 4rem), 19vh, calc(48vw / var(--seats))); line-height: 1; font-weight: 850; letter-spacing: -0.05em; font-variant-numeric: tabular-nums;
   color: var(--text); transition: color 0.18s;
 }
 .seats ol li[data-taken] { color: var(--seat); }
-.seats ul { --tall: clamp(5.5rem, calc(23vh - 5vh * var(--rows)), 10rem); position: relative; height: calc(var(--rows) * var(--tall)); container-type: inline-size; }
+.seats ul { --tall: clamp(6.6rem, 14.5vh, 10rem); position: relative; height: calc(var(--rows) * var(--tall)); container-type: inline-size; }
 .player {
   position: absolute; top: 0; left: 0; display: grid; grid-auto-rows: max-content; justify-items: center; height: var(--tall);
   width: min(11rem, calc(100cqw / var(--seats) * var(--share))); translate: calc(var(--x) * 100cqw - 50%) calc(var(--row) * 100%);
@@ -194,7 +231,7 @@ dialog::backdrop { background: rgb(6 8 11 / 0.7); }
 .key-icon [data-on] { fill: var(--text); stroke: var(--text); }
 
 .pad-art { display: block; width: 100%; height: auto; }
-.pad-art .shell { fill: var(--raised); stroke: var(--line); stroke-width: 3; }
+.pad-art .shell { fill: var(--raised); stroke: var(--line); stroke-width: 3; stroke-linejoin: round; }
 .pad-art g { fill: var(--ink); stroke: #6b7a8c; stroke-width: 2.5; stroke-linejoin: round; }
 .pad-art g .cap { stroke-opacity: 0.6; }
 .pad-art g[data-on] { fill: var(--joy); stroke: var(--joy); }
@@ -204,7 +241,6 @@ dialog::backdrop { background: rgb(6 8 11 / 0.7); }
 .pad-art g[role='button']:hover { stroke: var(--text); }
 .pad-art g:focus-visible { outline: none; stroke: var(--text); stroke-width: 5; }
 .table .pad-art g[data-on] { fill: var(--text); stroke: var(--text); }
-.hint .pad-art { flex: none; width: 4.5rem; }
 .stats { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 0.9rem; }
 .stats b { color: var(--coral); }
 .volume { display: flex; align-items: center; gap: 0.5rem; font-weight: 500; }
@@ -214,5 +250,7 @@ dialog::backdrop { background: rgb(6 8 11 / 0.7); }
 
 @media (max-width: 52rem) {
   .home main { grid-template-columns: minmax(0, 1fr); }
+  /* Quien espera para entrar no puede quedar fuera de la vista. */
+  .home section:has(.request) { order: -1; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

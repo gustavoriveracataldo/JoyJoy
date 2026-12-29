@@ -1,16 +1,25 @@
 // Coordinación en tiempo real entre navegadores y hosts. El video nunca pasa por aquí:
 // solo presencia, aprobaciones y el intercambio SDP/ICE que abre la conexión P2P.
-import type { WebSocket } from 'ws'
-import { iceServers, newId } from './security.ts'
+import type { Ice } from './ice.ts'
+import { newId } from './security.ts'
 import type { HostRow, Store } from './store.ts'
 import {
-  cleanCodecs, cleanName, cleanPerms, DEFAULT_ACCESS, FULL_PERMS, PLATFORMS,
-  type Access, type Codec, type Config, type FriendView, type HostView, type Identity, type Perms, type Platform, type ShareState, type StateView,
+  cleanActive, cleanCodecs, cleanName, cleanPerms, DEFAULT_ACCESS, FULL_PERMS, PLATFORMS,
+  type Access, type Codec, type FriendView, type HostView, type Identity, type Perms, type Platform, type ShareState, type StateView,
 } from './types.ts'
 
-interface Client { ws: WebSocket; who: Identity; grants: Set<string>; peer?: Peer; codecs: Codec[] }
+/** Una conexión, venga de donde venga (node.ts o worker.ts). */
+export interface Socket {
+  readonly open: boolean
+  send(text: string): void
+  close(code?: number, reason?: string): void
+}
+/** Lo que hay que avisarle al servidor de esa conexión. */
+export interface Handlers { message(text: string): void; close(): void }
+
+interface Client { ws: Socket; who: Identity; grants: Set<string>; peer?: Peer; codecs: Codec[] }
 interface Host {
-  ws: WebSocket; row: HostRow; share: ShareState; platform?: Platform; padProblem?: string; error?: string; video?: string
+  ws: Socket; row: HostRow; share: ShareState; platform?: Platform; padProblem?: string; error?: string; video?: string
   codecs: Codec[]; seats: number[]
   peers: Map<string, Peer>
   /** Quien ya fue aceptado puede reconectar sin volver a preguntar, hasta que se deja de compartir. */
@@ -22,13 +31,19 @@ type Msg = Record<string, unknown> & { t: string }
 const MAX_PEERS = 12
 const cleanSeats = (v: unknown) => (Array.isArray(v) ? v.filter((n) => Number.isInteger(n) && n >= 1 && n <= 8).slice(0, 8) as number[] : [])
 
-const send = (ws: WebSocket, msg: Msg) => {
-  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg))
+const MAX_MESSAGE = 256 * 1024
+/** Un navegador no puede enviar pings por su cuenta: el servidor pregunta y ellos contestan `pong`. */
+const PING_MS = 25_000
+const SILENT_MS = 60_000
+
+const send = (ws: Socket, msg: Msg) => {
+  if (ws.open) ws.send(JSON.stringify(msg))
 }
 
-function parse(raw: unknown): Msg | null {
+function parse(text: string): Msg | null {
+  if (text.length > MAX_MESSAGE) return null
   try {
-    const m = JSON.parse(String(raw))
+    const m = JSON.parse(text)
     return m && typeof m === 'object' && typeof m.t === 'string' ? m : null
   } catch {
     return null
@@ -37,20 +52,57 @@ function parse(raw: unknown): Msg | null {
 
 export class Hub {
   #store: Store
-  #config: Config
+  #ice: Ice
   #hosts = new Map<string, Host>()
   #clients = new Map<string, Set<Client>>()
   #approved = new Map<string, Map<string, Perms>>()
   #dirty = new Set<string>()
   #closed = false
+  #links = new Set<{ ws: Socket; heard: number; answers: boolean; close: () => void }>()
+  #beat?: ReturnType<typeof setInterval>
 
-  constructor(store: Store, config: Config) {
+  constructor(store: Store, ice: Ice) {
     this.#store = store
-    this.#config = config
+    this.#ice = ice
   }
 
   close() {
     this.#closed = true
+    clearInterval(this.#beat)
+  }
+
+  /** Los mensajes de una conexión se procesan en orden aunque alguno tenga que esperar. */
+  #attach(ws: Socket, onMessage: (msg: Msg) => unknown, onClose: () => void): Handlers {
+    const link = {
+      ws, heard: Date.now(), answers: false,
+      close: () => {
+        if (!this.#links.delete(link)) return
+        // Sin nadie conectado no queda nada andando: en Cloudflare, el servidor se duerme.
+        if (!this.#links.size) clearInterval(this.#beat)
+        onClose()
+      },
+    }
+    if (!this.#links.size) this.#beat = setInterval(() => this.#ping(), PING_MS)
+    this.#links.add(link)
+    let queue = Promise.resolve()
+    return {
+      message: (text) => {
+        link.heard = Date.now()
+        const msg = parse(text)
+        if (msg?.t === 'pong') link.answers = true
+        else if (msg) queue = queue.then(() => onMessage(msg)).then(() => {}, (e) => console.error(`mensaje «${msg.t}»:`, e))
+      },
+      close: link.close,
+    }
+  }
+  /** Corta las conexiones que quedaron mudas, por ejemplo si se fue la luz. Las versiones antiguas de la app no contestan: a esas no se les exige. */
+  #ping() {
+    for (const link of [...this.#links]) {
+      if (link.answers && Date.now() - link.heard > SILENT_MS) {
+        link.ws.close(1001, 'sin respuesta')
+        link.close()
+      } else send(link.ws, { t: 'ping' })
+    }
   }
 
   isSharing(hostId: string) {
@@ -58,19 +110,12 @@ export class Hub {
   }
 
   // ---------------------------------------------------------------- navegadores
-  addClient(ws: WebSocket, who: Identity, grants: Set<string>) {
+  addClient(ws: Socket, who: Identity, grants: Set<string>): Handlers {
     const client: Client = { ws, who, grants, codecs: [] }
     const set = this.#clients.get(who.key) ?? new Set()
     this.#clients.set(who.key, set.add(client))
     if (who.userId) void this.touch(who.userId)
-
-    // Los mensajes de una conexión se procesan en orden aunque alguno espere a la base de datos.
-    let queue = Promise.resolve()
-    ws.on('message', (raw) => {
-      const msg = parse(raw)
-      if (msg) queue = queue.then(() => this.#onClient(client, msg)).catch((e) => console.error('mensaje de cliente:', e))
-    })
-    ws.on('close', () => {
+    return this.#attach(ws, (msg) => this.#onClient(client, msg), () => {
       this.#dropPeer(client.peer, 'left')
       set.delete(client)
       if (!set.size && this.#clients.get(who.key) === set) this.#clients.delete(who.key)
@@ -108,12 +153,7 @@ export class Hub {
         send(host.ws, { t: 'table', ...(typeof msg.open === 'boolean' ? { open: msg.open } : {}) })
         return
       case 'decide':
-        if (peer?.status !== 'pending') return
-        if (!msg.accept) return this.#dropPeer(peer, 'rejected')
-        if (msg.remember && peer.client.who.userId && (await this.#store.areFriends(peer.client.who.userId, host.row.userId))) {
-          await this.#store.setAccess(host.row.userId, peer.client.who.userId, { perms: cleanPerms(msg.perms), auto: true })
-        }
-        return this.#accept(peer, cleanPerms(msg.perms))
+        return this.#decide(peer, msg.accept === true)
       case 'perms':
         // Vale para esta sesión; el acceso permanente se cambia en la lista de amigos.
         if (!peer || peer.status === 'pending') return
@@ -140,7 +180,7 @@ export class Hub {
     const access = (userId && (await this.#store.accessOf(row.userId)).get(userId)) || DEFAULT_ACCESS
     if (host.share !== 'on') return deny('not-sharing')
     if (host.peers.size >= MAX_PEERS) return deny('full')
-    if (client.ws.readyState !== client.ws.OPEN) return
+    if (!client.ws.open) return
 
     const peer: Peer = { id: newId(), host, client, status: 'pending', perms: access.perms, slots: [] }
     host.peers.set(peer.id, peer)
@@ -154,17 +194,26 @@ export class Hub {
     await this.touch(row.userId)
   }
 
-  #accept(peer: Peer, perms: Perms) {
+  /** Entra con el acceso que tiene en la lista de amigos, o con el normal si llegó por un enlace. */
+  #decide(peer: Peer | undefined, accept: boolean) {
+    if (peer?.status !== 'pending') return
+    if (accept) return this.#accept(peer, peer.perms)
+    this.#dropPeer(peer, 'rejected')
+  }
+
+  async #accept(peer: Peer, perms: Perms) {
     const { host, client } = peer
     peer.status = 'connecting'
     peer.perms = perms
     host.approved.set(client.who.key, perms)
-    send(client.ws, { t: 'accepted', hostName: host.row.name, perms, iceServers: iceServers(this.#config, peer.id) })
-    send(host.ws, {
-      t: 'peer.accept', peerId: peer.id, name: client.who.name, identity: client.who.key, perms, codecs: client.codecs,
-      iceServers: iceServers(this.#config, `host-${peer.id}`),
-    })
     void this.touch(host.row.userId)
+    const [theirs, ours] = await Promise.all([this.#ice(peer.id), this.#ice(`host-${peer.id}`)])
+    // Mientras llegaban las credenciales pudo irse, o cambiar lo que tiene permitido.
+    if (host.peers.get(peer.id) !== peer) return
+    send(client.ws, { t: 'accepted', hostName: host.row.name, perms: peer.perms, iceServers: theirs })
+    send(host.ws, {
+      t: 'peer.accept', peerId: peer.id, name: client.who.name, identity: client.who.key, perms: peer.perms, codecs: client.codecs, iceServers: ours,
+    })
   }
 
   #setPerms(peer: Peer, perms: Perms) {
@@ -183,7 +232,7 @@ export class Hub {
   }
 
   // ---------------------------------------------------------------- hosts
-  addHost(ws: WebSocket, row: HostRow) {
+  addHost(ws: Socket, row: HostRow): Handlers {
     const previous = this.#hosts.get(row.id)
     if (previous) {
       this.#closeHost(previous, 'lost')
@@ -196,13 +245,7 @@ export class Hub {
     this.#hosts.set(row.id, host)
     send(ws, { t: 'welcome', name: row.name, owner: row.owner, settings: row.settings })
     void this.touch(row.userId)
-
-    let queue = Promise.resolve()
-    ws.on('message', (raw) => {
-      const msg = parse(raw)
-      if (msg) queue = queue.then(() => this.#onHost(host, msg)).catch((e) => console.error('mensaje de host:', e))
-    })
-    ws.on('close', () => {
+    return this.#attach(ws, (msg) => this.#onHost(host, msg), () => {
       if (this.#hosts.get(row.id) !== host) return
       this.#closeHost(host, 'lost')
       this.#hosts.delete(row.id)
@@ -235,12 +278,13 @@ export class Hub {
       case 'signal':
         if (peer && peer.status !== 'pending') send(peer.client.ws, { t: 'signal', data: msg.data })
         return
-      case 'decide':
-        if (peer?.status !== 'pending') return
-        // Los mismos permisos que mostró la notificación.
-        if (msg.accept === true) this.#accept(peer, peer.perms)
-        else this.#dropPeer(peer, 'rejected')
+      case 'active':
+        // Cambia a cada momento: va directo a las pantallas del dueño, sin rehacer el estado.
+        if (msg.peerId !== undefined && !peer) return
+        for (const c of this.#clients.get(`user:${host.row.userId}`) ?? []) send(c.ws, { t: 'active', id: peer?.id ?? host.row.id, on: cleanActive(msg.on) })
         return
+      case 'decide':
+        return this.#decide(peer, msg.accept === true)
       case 'peer.state':
         if (!peer) return
         if (msg.state === 'closed') return this.#dropPeer(peer, 'lost')
@@ -275,7 +319,12 @@ export class Hub {
     for (const host of this.#hosts.values()) {
       if (host.row.userId !== ownerId) continue
       host.approved.delete(`user:${friendId}`)
-      for (const p of host.peers.values()) if (p.client.who.userId === friendId && p.status !== 'pending') this.#setPerms(p, access.perms)
+      for (const p of host.peers.values()) {
+        if (p.client.who.userId !== friendId) continue
+        if (p.status !== 'pending') this.#setPerms(p, access.perms)
+        else if (access.auto) void this.#accept(p, access.perms)
+        else p.perms = access.perms
+      }
     }
     await this.touch(ownerId)
   }
@@ -319,7 +368,7 @@ export class Hub {
   }
 
   async state(userId: string): Promise<StateView | null> {
-    const [me] = await this.#store.db.query<{ id: string; username: string; display_name: string }>('select * from users where id = $1', [userId])
+    const [me] = this.#store.db.query<{ id: string; username: string; display_name: string }>('select * from users where id = $1', [userId])
     if (!me) return null
     const [rows, friends, requests, access] = await Promise.all([
       this.#store.hostsOf(userId), this.#store.friends(userId), this.#store.friendRequests(userId), this.#store.accessOf(userId),

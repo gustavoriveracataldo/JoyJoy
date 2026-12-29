@@ -1,6 +1,5 @@
-import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import type { IceServer } from './types.ts'
 
 const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>
 
@@ -30,21 +29,6 @@ export function pairingCode(): string {
     if (b < 256 - (256 % abc.length)) chars.push(abc[b % abc.length]!)
   }
   return `${chars.slice(0, 4).join('')}-${chars.slice(4).join('')}`
-}
-
-/** Credenciales TURN temporales (mecanismo `use-auth-secret` de coturn). */
-export function iceServers(
-  env: { stunUrls: string[]; turnUrls: string[]; turnSecret?: string },
-  who: string,
-  now = Date.now(),
-): IceServer[] {
-  const list: IceServer[] = env.stunUrls.length ? [{ urls: env.stunUrls }] : []
-  if (env.turnUrls.length && env.turnSecret) {
-    const username = `${Math.floor(now / 1000) + 12 * 3600}:${who}`
-    const credential = createHmac('sha1', env.turnSecret).update(username).digest('base64')
-    list.push({ urls: env.turnUrls, username, credential })
-  }
-  return list
 }
 
 /** Límite de intentos por ventana fija, en memoria. */
