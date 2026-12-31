@@ -60,19 +60,28 @@ pub async fn ask_screen(token: Option<&str>) -> Result<(Screen, Option<String>)>
     Ok((Screen { fd, node, session: Some(session) }, response.restore_token().map(str::to_owned)))
 }
 
-/// Tuberías de GStreamer en marcha; se detienen al soltarlas.
-pub struct Capture {
-    sound: Option<audio::Capture>,
-    pipelines: Vec<gst::Pipeline>,
+/// Imagen en marcha; se detiene al soltarla.
+pub struct Image {
+    pipeline: gst::Pipeline,
     _source: Source,
 }
 
-impl Drop for Capture {
+impl Drop for Image {
     fn drop(&mut self) {
-        self.sound = None;
-        for p in &self.pipelines {
-            let _ = p.set_state(gst::State::Null);
-        }
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// Sonido en marcha; se detiene al soltarlo.
+pub struct Sound {
+    feed: Option<audio::Capture>,
+    pipeline: gst::Pipeline,
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.feed = None;
+        let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
 
@@ -110,32 +119,30 @@ pub fn check() -> Result<()> {
 
 pub const AUDIO_FRAME_MS: u64 = 10;
 
-pub fn start(
-    source: Source,
-    muted: Muted,
-    on_video: impl FnMut(gst::Sample) + Send + 'static,
-    mut on_audio: impl FnMut(Bytes) + Send + 'static,
-    on_error: impl Fn(String) + Send + Sync + 'static,
-) -> Result<Capture> {
+pub fn image(source: Source, on_video: impl FnMut(gst::Sample) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Image> {
     gst::init()?;
-    const SYSTEM_SOUND: &str =
-        "appsrc name=src is-live=true format=time max-buffers=5 leaky-type=downstream caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved";
-    let (video_src, audio_src) = match &source {
-        Source::Screen(s) => (format!("pipewiresrc fd={} path={} do-timestamp=true", s.fd.as_raw_fd(), s.node), SYSTEM_SOUND),
-        Source::Test(test) => (
-            "videotestsrc is-live=true pattern=smpte ! video/x-raw,width=1280,height=720,framerate=60/1".into(),
-            if test.tone { "audiotestsrc is-live=true wave=sine freq=440 volume=0.2 samplesperbuffer=480" } else { SYSTEM_SOUND },
-        ),
+    let src = match &source {
+        Source::Screen(s) => format!("pipewiresrc fd={} path={} do-timestamp=true", s.fd.as_raw_fd(), s.node),
+        Source::Test(_) => "videotestsrc is-live=true pattern=smpte ! video/x-raw,width=1280,height=720,framerate=60/1".into(),
     };
-    let video = launch(
-        &format!("{video_src} ! videoconvert ! video/x-raw,format=(string){{BGRx,BGRA}} ! appsink name=sink max-buffers=1 drop=true sync=false"),
+    let pipeline = launch(
+        &format!("{src} ! videoconvert ! video/x-raw,format=(string){{BGRx,BGRA}} ! appsink name=sink max-buffers=1 drop=true sync=false"),
         on_video,
         on_error,
     )
     .context("no se pudo iniciar la captura de video")?;
-    let mut capture = Capture { sound: None, pipelines: vec![video], _source: source };
+    Ok(Image { pipeline, _source: source })
+}
 
-    let audio = launch(
+/// El sonido de este PC o, para las pruebas, un tono.
+pub fn sound(tone: bool, muted: Muted, mut on_audio: impl FnMut(Bytes) + Send + 'static) -> Result<Sound> {
+    gst::init()?;
+    let audio_src = if tone {
+        "audiotestsrc is-live=true wave=sine freq=440 volume=0.2 samplesperbuffer=480"
+    } else {
+        "appsrc name=src is-live=true format=time max-buffers=5 leaky-type=downstream caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved"
+    };
+    let pipeline = launch(
         &format!(
             "{audio_src} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! queue max-size-buffers=5 leaky=downstream \
              ! opusenc bitrate=128000 frame-size={AUDIO_FRAME_MS} audio-type=restricted-lowdelay inband-fec=true packet-loss-percentage=5 \
@@ -147,19 +154,13 @@ pub fn start(
             }
         },
         |e| tracing::warn!("audio: {e}"),
-    );
-    let audio = audio.and_then(|p| {
-        if let Some(src) = p.by_name("src").and_then(|e| e.downcast::<AppSrc>().ok()) {
-            capture.sound = Some(feed(src, muted)?);
-        }
-        Ok(p)
-    });
-    match audio {
-        Ok(p) => capture.pipelines.push(p),
-        // Sin sonido todavía se puede jugar: no se cancela la sesión.
-        Err(e) => tracing::warn!("se comparte sin sonido: {e:#}"),
+    )?;
+    let src = pipeline.by_name("src").and_then(|e| e.downcast::<AppSrc>().ok());
+    let mut sound = Sound { feed: None, pipeline };
+    if let Some(src) = src {
+        sound.feed = Some(feed(src, muted)?);
     }
-    Ok(capture)
+    Ok(sound)
 }
 
 /// Entrega a la tubería el sonido de este PC, sin las apps silenciadas.

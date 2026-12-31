@@ -1,6 +1,6 @@
 //! Bucle principal: habla con el servidor y administra la captura y las conexiones.
 
-use super::capture::{Source, Test, ask_screen};
+use super::capture::{Screen, Source, Test, ask_screen};
 use super::codec::Codec;
 use super::encoder::Encoder;
 use super::pair::Saved;
@@ -65,9 +65,14 @@ enum FromServer {
     Ping,
 }
 
+/// A veces el escritorio deja de entregar la pantalla sin avisar, y quien entra vería para siempre la última imagen.
+/// Si al entrar alguien lleva este tiempo sin cambiar, se pide de nuevo; con la pantalla solo quieta no se nota.
+const STALE: Duration = Duration::from_secs(2);
+
 /// Sucesos internos que no vienen del servidor.
 enum Internal {
     Screen(Result<(Source, Option<String>)>),
+    Renewed(Result<(Screen, Option<String>)>),
     Info(String),
     /// Formatos que este equipo sabe codificar.
     Codecs(Vec<Codec>),
@@ -84,6 +89,7 @@ struct Engine {
     stream: Option<Arc<Stream>>,
     video: Option<String>,
     asking: Option<JoinHandle<()>>,
+    renewing: bool,
     peers: HashMap<String, Peer>,
     prompts: HashMap<String, JoinHandle<()>>,
     shared: Shared,
@@ -107,6 +113,7 @@ pub async fn run(options: Options, mut app: mpsc::UnboundedReceiver<FromApp>) ->
         stream: None,
         video: None,
         asking: None,
+        renewing: false,
         peers: HashMap::new(),
         prompts: HashMap::new(),
         shared: Shared::default(),
@@ -365,6 +372,15 @@ impl Engine {
         self.announce();
     }
 
+    /// Reemplaza la captura con el permiso ya concedido, sin preguntar.
+    fn renew(&mut self, quiet: Duration) {
+        let Some(token) = Saved::load().screen_token.filter(|_| !self.renewing && self.options.test.is_none()) else { return };
+        tracing::info!("la pantalla lleva {} s sin cambios: se vuelve a pedir", quiet.as_secs());
+        self.renewing = true;
+        let tx = self.internal.clone();
+        tokio::spawn(async move { tx.send(Internal::Renewed(ask_screen(Some(&token)).await)) });
+    }
+
     async fn on_internal(&mut self, event: Internal) {
         match event {
             Internal::Screen(result) => {
@@ -373,13 +389,7 @@ impl Engine {
                     return;
                 }
                 let started = result.and_then(|(source, token)| {
-                    if token.is_some() {
-                        let mut saved = Saved::load();
-                        saved.screen_token = token;
-                        if let Err(e) = saved.save() {
-                            tracing::warn!("no se guardó la elección de pantalla: {e:#}");
-                        }
-                    }
+                    remember(token);
                     let (info, lost, failed) = (self.internal.clone(), self.internal.clone(), self.internal.clone());
                     Stream::start(
                         source,
@@ -397,6 +407,16 @@ impl Engine {
                         self.announce();
                     }
                     Err(e) => self.share_failed(format!("{e:#}")),
+                }
+            }
+            Internal::Renewed(result) => {
+                self.renewing = false;
+                let renewed = result.and_then(|(screen, token)| {
+                    remember(token);
+                    self.stream.as_ref().map_or(Ok(()), |stream| stream.replace(Source::Screen(screen)))
+                });
+                if let Err(e) = renewed {
+                    tracing::warn!("no se pudo renovar la captura: {e:#}");
                 }
             }
             Internal::Info(video) => {
@@ -437,6 +457,10 @@ impl Engine {
 
     async fn peer_open(&mut self, id: &str, who: Who, codec: Codec, ice: Vec<IceServer>) -> Result<()> {
         let stream = self.stream.clone().ok_or_else(|| anyhow!("no se está compartiendo"))?;
+        let quiet = stream.quiet();
+        if quiet > STALE {
+            self.renew(quiet);
+        }
         let peer =
             Peer::open(id.into(), who, ice, codec, stream, self.settings.max_kbps, self.shared.clone(), self.events.clone()).await?;
         let offer = peer.offer().await?;
@@ -480,6 +504,17 @@ impl Engine {
             peer.close(forget).await;
         }
         self.out.clear();
+    }
+}
+
+/// Guarda el permiso para capturar la misma pantalla la próxima vez.
+fn remember(token: Option<String>) {
+    if token.is_some() {
+        let mut saved = Saved::load();
+        saved.screen_token = token;
+        if let Err(e) = saved.save() {
+            tracing::warn!("no se guardó la elección de pantalla: {e:#}");
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 //! Una sola captura para todos los espectadores, y una sola codificación por cada formato de video en uso.
 
-use super::capture::{self, Capture, Source};
+use super::capture::{self, Image, Sound, Source};
 use super::codec::Codec;
 use super::encoder::{Encoder, Format};
 use crate::audio::Muted;
@@ -54,6 +54,8 @@ pub struct VideoFrame {
 struct State {
     sample: Option<gst::Sample>,
     fresh: bool,
+    /// Cuándo llegó la última imagen nueva.
+    seen: Instant,
     /// Por formato de video.
     want_key: [bool; 3],
     viewers: [usize; 3],
@@ -75,12 +77,15 @@ impl Ctl {
 }
 
 type Video = broadcast::Sender<Arc<VideoFrame>>;
+type OnError = Arc<dyn Fn(String) + Send + Sync>;
 
 pub struct Stream {
     ctl: Arc<Ctl>,
     video: [Video; 3],
     audio: broadcast::Sender<Bytes>,
-    _capture: Capture,
+    image: Mutex<Image>,
+    _sound: Option<Sound>,
+    on_error: OnError,
 }
 
 /// Cuenta como espectador mientras exista. Sin espectadores no se gasta GPU codificando.
@@ -111,12 +116,14 @@ impl Stream {
         muted: Muted,
         on_info: impl Fn(String) + Send + 'static,
         on_lost: impl Fn(Codec) + Send + 'static,
-        on_error: impl Fn(String) + Send + Sync + Clone + 'static,
+        on_error: impl Fn(String) + Send + Sync + 'static,
     ) -> Result<Self> {
+        let on_error: OnError = Arc::new(on_error);
         let ctl = Arc::new(Ctl {
             state: Mutex::new(State {
                 sample: None,
                 fresh: false,
+                seen: Instant::now(),
                 want_key: [true; 3],
                 viewers: [0; 3],
                 kbps: settings.max_kbps.min(8_000),
@@ -127,33 +134,35 @@ impl Stream {
         });
         let video = [(); 3].map(|_| broadcast::channel(32).0);
         let (audio, _) = broadcast::channel(32);
-        let capture = capture::start(
-            source,
-            muted,
-            {
-                let ctl = ctl.clone();
-                move |sample| {
-                    ctl.update(|s| {
-                        s.sample = Some(sample);
-                        s.fresh = true;
-                    })
-                }
-            },
-            {
-                let audio = audio.clone();
-                move |packet| drop(audio.send(packet))
-            },
-            on_error.clone(),
-        )?;
+        let tone = matches!(&source, Source::Test(t) if t.tone);
+        let image = capture_image(&ctl, source, &on_error)?;
+        let sound = capture::sound(tone, muted, {
+            let audio = audio.clone();
+            move |packet| drop(audio.send(packet))
+        });
+        // Sin sonido todavía se puede jugar: no se cancela la sesión.
+        let sound = sound.inspect_err(|e| tracing::warn!("se comparte sin sonido: {e:#}")).ok();
         std::thread::Builder::new().name("codificador".into()).spawn({
-            let (ctl, video) = (ctl.clone(), video.clone());
+            let (ctl, video, on_error) = (ctl.clone(), video.clone(), on_error.clone());
             move || {
                 if let Err(e) = encode_loop(&ctl, &video, on_info, on_lost) {
                     on_error(format!("{e:#}"));
                 }
             }
         })?;
-        Ok(Stream { ctl, video, audio, _capture: capture })
+        Ok(Stream { ctl, video, audio, image: Mutex::new(image), _sound: sound, on_error })
+    }
+
+    /// Cuánto lleva la pantalla sin entregar una imagen nueva.
+    pub fn quiet(&self) -> Duration {
+        self.ctl.state.lock().unwrap().seen.elapsed()
+    }
+
+    /// Cambia de captura sin que quienes miran lo noten.
+    pub fn replace(&self, source: Source) -> Result<()> {
+        let image = capture_image(&self.ctl, source, &self.on_error)?;
+        *self.image.lock().unwrap() = image;
+        Ok(())
     }
 
     pub fn watch(&self, codec: Codec) -> Viewer {
@@ -184,6 +193,18 @@ impl Drop for Stream {
     fn drop(&mut self) {
         self.ctl.update(|s| s.stop = true);
     }
+}
+
+fn capture_image(ctl: &Arc<Ctl>, source: Source, on_error: &OnError) -> Result<Image> {
+    let (ctl, on_error) = (ctl.clone(), on_error.clone());
+    let on_sample = move |sample| {
+        ctl.update(|s| {
+            s.sample = Some(sample);
+            s.fresh = true;
+            s.seen = Instant::now();
+        })
+    };
+    capture::image(source, on_sample, move |e| on_error(e))
 }
 
 /// Lo necesario para transmitir en un formato.
