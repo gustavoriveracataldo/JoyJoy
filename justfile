@@ -53,6 +53,7 @@ test:
     {{box}} -w /src/web joyjoy-dev npm test
     {{box}} -w /src/native joyjoy-dev cargo test --release --lib
     e2e/run.sh
+    UINPUT=/dev/uinput-real e2e/run.sh pads.test.ts
 
 # Crea la app para Linux (AppImage) y Windows (zip) en release/
 package: build

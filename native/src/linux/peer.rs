@@ -272,6 +272,10 @@ impl Peer {
         self.audio_on.store(perms.audio, Ordering::Relaxed);
         self.guest.lock().unwrap().set_perms(perms);
     }
+    /// Este PC ya puede crear mandos virtuales.
+    pub fn retry_pads(&self) {
+        self.guest.lock().unwrap().retry();
+    }
     pub fn slots(&self) -> Vec<u8> {
         self.guest.lock().unwrap().slots()
     }

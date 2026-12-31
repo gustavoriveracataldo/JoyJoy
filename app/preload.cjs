@@ -9,6 +9,7 @@ if (location.protocol === 'file:') {
     setDevice: (userId, device) => ipcRenderer.invoke('device:set', userId, device),
     startNative: (token) => ipcRenderer.invoke('native:start', token),
     stopNative: () => ipcRenderer.invoke('native:stop'),
+    allowPads: () => ipcRenderer.invoke('pads:allow'),
     screens: () => ipcRenderer.invoke('screens'),
     capture: (sourceId) => ipcRenderer.invoke('capture', sourceId),
     input: (message) => ipcRenderer.send('input', message),

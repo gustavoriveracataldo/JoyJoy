@@ -18,6 +18,8 @@ export interface Desktop {
   setDevice(userId: string, device: Device | null): Promise<void>
   startNative(token: string): Promise<void>
   stopNative(): Promise<void>
+  /** Da en Linux el permiso para crear mandos virtuales. Devuelve el problema, o vacío si quedó listo. */
+  allowPads?(): Promise<string>
   screens(): Promise<ScreenSource[]>
   /** Elige la pantalla para la próxima captura y ejecuta `window.__joyjoyCapture` como si fuera un clic. */
   capture(sourceId: string | null): Promise<void>

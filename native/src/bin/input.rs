@@ -7,6 +7,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -46,12 +47,30 @@ fn main() -> anyhow::Result<()> {
 
     let shared = Shared::default();
     let guests: Arc<Mutex<HashMap<String, Guest>>> = Default::default();
+    let problem: Arc<Mutex<Option<String>>> = Default::default();
     std::thread::spawn({
-        let (guests, shared) = (guests.clone(), shared.clone());
+        let (guests, shared, problem) = (guests.clone(), shared.clone(), problem.clone());
+        #[cfg(target_os = "linux")]
+        let runtime = runtime.handle().clone();
         move || {
+            // Desde aquí también se crean mandos, al reintentar.
+            #[cfg(target_os = "linux")]
+            let _guard = runtime.enter();
             let mut watch = Watch::default();
+            let mut looked = Instant::now();
             loop {
                 std::thread::sleep(TICK);
+                // El permiso puede llegar después: al activarlo desde la app, o un instante después de iniciar sesión.
+                if looked.elapsed() > Duration::from_secs(1) {
+                    looked = Instant::now();
+                    let mut guests = guests.lock().unwrap();
+                    let mut problem = problem.lock().unwrap();
+                    if problem.is_some() && joyjoy::input::pad_problem().is_none() {
+                        *problem = None;
+                        emit(json!({"t": "ready", "padProblem": null}));
+                        guests.values_mut().for_each(Guest::retry);
+                    }
+                }
                 let news = watch.look(&shared);
                 news.table.into_iter().for_each(emit);
                 news.seats.into_iter().for_each(|seats| emit(json!({"t": "seats", "seats": seats})));
@@ -81,7 +100,11 @@ fn main() -> anyhow::Result<()> {
         };
         let mut guests = guests.lock().unwrap();
         match msg {
-            Msg::Hello => emit(json!({"t": "ready", "padProblem": joyjoy::input::pad_problem()})),
+            Msg::Hello => {
+                let mut problem = problem.lock().unwrap();
+                *problem = joyjoy::input::pad_problem();
+                emit(json!({"t": "ready", "padProblem": *problem}));
+            }
             Msg::Settings { combo, own, host } => {
                 shared.pads.lock().unwrap().set_combo(combo);
                 shared.pads.lock().unwrap().set_host(host);

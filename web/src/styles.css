@@ -85,6 +85,7 @@ label.check { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75r
 .home main { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 3.25rem; align-items: start; }
 .home section { display: grid; gap: 1rem; }
 .host { display: grid; gap: 1.1rem; }
+.pads { display: grid; gap: 0.7rem; justify-items: start; }
 .host h3 { font-size: 1.35rem; line-height: 1.35; }
 /* Mientras se comparte, el borde lleva los colores del logo. El relleno compensa su ancho para que nada se mueva. */
 .host[data-live] { border: 3px solid transparent; padding: calc(1.5rem - 2px); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--glow) border-box; }

@@ -25,10 +25,10 @@ const PAD_BUTTONS: [(u16, KeyCode); 11] = [
 ];
 
 fn explain(e: std::io::Error) -> String {
-    if e.kind() == std::io::ErrorKind::PermissionDenied {
-        "Falta permiso para crear mandos virtuales (/dev/uinput). Suele resolverse instalando el paquete steam-devices y reiniciando.".into()
-    } else {
-        format!("No se pudo crear el dispositivo virtual: {e}")
+    match e.kind() {
+        // La app ofrece un botón que lo resuelve (ver `app/pads.js`).
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound => "Falta un permiso del sistema para crear mandos virtuales.".into(),
+        _ => format!("No se pudo crear el dispositivo virtual: {e}"),
     }
 }
 

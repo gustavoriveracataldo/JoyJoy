@@ -24,6 +24,7 @@
       "index.js",
       "main.js",
       "mesa.js",
+      "pads.js",
       "table.js",
       "preload.cjs",
       "table-preload.cjs",

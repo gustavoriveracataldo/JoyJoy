@@ -90,6 +90,7 @@ struct Engine {
     video: Option<String>,
     asking: Option<JoinHandle<()>>,
     renewing: bool,
+    pad_problem: Option<String>,
     peers: HashMap<String, Peer>,
     prompts: HashMap<String, JoinHandle<()>>,
     shared: Shared,
@@ -114,6 +115,7 @@ pub async fn run(options: Options, mut app: mpsc::UnboundedReceiver<FromApp>) ->
         video: None,
         asking: None,
         renewing: false,
+        pad_problem: None,
         peers: HashMap::new(),
         prompts: HashMap::new(),
         shared: Shared::default(),
@@ -204,7 +206,8 @@ impl Engine {
             Err(tungstenite::Error::Http(r)) if r.status() == 401 => return Err(Unlinked.into()),
             Err(e) => return Err(e.into()),
         };
-        self.out.push(json!({ "t": "hello", "platform": "linux", "padProblem": crate::input::pad_problem() }));
+        self.pad_problem = crate::input::pad_problem();
+        self.hello();
         self.announce();
         self.announce_seats();
         self.announce_codecs();
@@ -239,6 +242,12 @@ impl Engine {
                     if heard.elapsed() > Duration::from_secs(50) {
                         bail!("el servidor dejó de responder");
                     }
+                    // El permiso puede llegar después: al activarlo desde la app, o un instante después de iniciar sesión.
+                    if self.pad_problem.is_some() && crate::input::pad_problem().is_none() {
+                        self.pad_problem = None;
+                        self.hello();
+                        self.peers.values().for_each(Peer::retry_pads);
+                    }
                     // Hay un solo codificador para todos: manda la conexión más lenta.
                     if let (Some(stream), Some(kbps)) = (&self.stream, self.peers.values().filter_map(Peer::kbps).min()) {
                         stream.set_kbps(kbps);
@@ -248,6 +257,9 @@ impl Engine {
         }
     }
 
+    fn hello(&mut self) {
+        self.out.push(json!({ "t": "hello", "platform": "linux", "padProblem": self.pad_problem }));
+    }
     fn announce(&mut self) {
         let state = if self.stream.is_some() { "on" } else if self.asking.is_some() { "starting" } else { "off" };
         self.out.push(json!({ "t": "share", "state": state, "video": self.video }));

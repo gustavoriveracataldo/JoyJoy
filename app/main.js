@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { appIcon } from './icons.js'
+import { allowPads } from './pads.js'
 import { TableWindows } from './table.js'
 
 const PLATFORM = process.platform === 'win32' ? 'windows' : 'linux'
@@ -282,6 +283,7 @@ handle('native:start', (token) => {
   native.start(['--managed', '--server', config.server, ...extra], { JOYJOY_TOKEN: String(token) })
 })
 handle('native:stop', stopAll)
+handle('pads:allow', allowPads)
 /** Pistas para encontrar el icono de cada app. Se quedan aquí: la página solo pide iconos por nombre. */
 const iconHints = new Map()
 handle('audio:get', async () => {

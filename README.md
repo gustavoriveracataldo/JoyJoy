@@ -18,6 +18,8 @@ El video va directo de un PC al otro. El servidor solo maneja cuentas, amigos e 
 
 Para que otros usen mandos en tu PC con Windows, instala también [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases). Para jugar en el PC de otro no hace falta.
 
+En Linux, si JoyJoy avisa que tus amigos no podrán usar mandos, presiona **Activar mandos**: el sistema te pide la contraseña una sola vez.
+
 ## Desarrollo: probarlo en este PC
 
 ```bash

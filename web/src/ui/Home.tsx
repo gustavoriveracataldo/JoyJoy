@@ -109,7 +109,7 @@ function HostCard({ host, here, me }: { host: HostView; here: boolean; me: strin
       </header>
 
       <ErrorText>{host.error && `No se pudo compartir: ${host.error}.`}</ErrorText>
-      {host.padProblem && <p className="warn">Tus amigos no podrán usar mandos en este PC. {host.padProblem}</p>}
+      {host.padProblem && <PadProblem host={host} here={here} />}
 
       {on && (
         <ul className="couch" aria-label="Quién está jugando" data-guests={inside.length > 0 || undefined}>
@@ -118,6 +118,24 @@ function HostCard({ host, here, me }: { host: HostView; here: boolean; me: strin
       )}
       {settings && <HostSettings host={host} here={here} onClose={() => setSettings(false)} />}
     </article>
+  )
+}
+
+/** Se quita solo cuando el PC avisa que ya puede. */
+function PadProblem({ host, here }: { host: HostView; here: boolean }) {
+  const [run, error, busy] = useAction()
+  const allow = here && host.platform === 'linux' && desktop?.allowPads
+  return (
+    <div className="pads">
+      <p className="warn">Tus amigos no podrán usar mandos en {here ? 'este' : 'ese'} PC. {host.padProblem}</p>
+      {allow && (
+        <button className="primary" disabled={busy} onClick={() => void run(async () => {
+          const problem = await allow()
+          if (problem) throw new Error(problem)
+        })}>{busy ? 'Activando…' : 'Activar mandos'}</button>
+      )}
+      <ErrorText>{error}</ErrorText>
+    </div>
   )
 }
 

@@ -126,6 +126,16 @@ impl Guest {
         }
     }
 
+    /// Este PC ya puede crear mandos: se vuelven a enchufar los que no se pudo antes.
+    pub fn retry(&mut self) {
+        for i in self.plugged.clone() {
+            if self.perms.gamepad && !self.slots.contains_key(&i) {
+                self.claim(i);
+            }
+        }
+        self.prepare_desk();
+    }
+
     fn unclaim(&mut self, i: u8, hold: bool) {
         self.last.remove(&i);
         self.shared.pads.lock().unwrap().release(&self.identity, i, hold);
